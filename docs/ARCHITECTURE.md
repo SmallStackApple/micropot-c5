@@ -5,9 +5,10 @@ ESP32-C5 (module N16R8: 16 MB flash + 8 MB PSRAM). It emulates a set of
 plausible devices on an isolated lab network, each exposing brand-coherent
 network services and emitting structured JSON events to a PC collector.
 
-This document describes the internal layering. For build/run instructions
-see the top-level [`README.md`](../README.md); for extending with new brands
-or protocols see [`EXTENDING.md`](EXTENDING.md).
+This document describes the internal layering. For build instructions see the
+top-level [`README.md`](../README.md); for configuration and management see
+[`OPERATIONS.md`](OPERATIONS.md); for extending with new brands or protocols
+see [`EXTENDING.md`](EXTENDING.md).
 
 ## Layering
 
@@ -49,9 +50,12 @@ Two invariants keep the system extensible:
 
 | Path | Responsibility |
 |------|----------------|
-| `components/mp_core` | service registry, `mp_xport` transport abstraction + lwIP backend, global session budget, persona & brand registries, UDP listener |
+| `components/mp_core` | service registry, `mp_xport` transport abstraction + lwIP backend, global session budget, persona/brand/wire registries, virtual devices, alias input diversion and UDP listener |
 | `components/mp_stack419` | Linux 4.19 TCP/IP behaviour engine: raw-PCB intercept, ISN/options/resets/ICMP per v4.19 sources, mini TCP session machine, `s419` xport backend |
+| `components/mp_cfg` | validated runtime configuration and NVS persistence |
+| `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
 | `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, UDP/TCP transport, NVS boot counter |
+| `components/mp_perf` | serial health line and structured runtime resource events |
 | `components/mp_net` | WiFi STA (+ reconnect backoff), optional static IP, MAC/hostname spoofing |
 | `components/mp_linekit` | line reader (echo/backspace/IAC), send helpers, canned-command lookup |
 | `components/mp_linuxfs` | fake filesystem primitives (static tree, lookup, path normalisation) |
@@ -69,9 +73,11 @@ Two invariants keep the system extensible:
 
 ## Transport abstraction (`mp_xport`)
 
-Services never touch sockets. A connection is an opaque `mp_conn_t` with
-`recv`/`send`/`shutdown`/`release` ops; listeners are registered through the
-active backend. Two backends exist:
+Portable protocol services do not touch sockets directly. A connection is an
+opaque `mp_conn_t` with `recv`/`send`/`shutdown`/`release` ops; listeners are
+registered through the active backend. The vendor `mp_http_ui` server is the
+current exception: it uses `esp_http_server` and is primary-IP-only. Two
+`mp_xport` backends exist:
 
 - **`lwip`** (default): BSD sockets on lwIP. Used by the vendor brands and
   the logger's own collector traffic.
@@ -98,17 +104,23 @@ and wraps the `mp_evt_t` payload:
 `sid` correlates the connect/login/command/disconnect events of one attacker
 session. `persona` comes from the session (stamped by the transport from the
 listener config); system events fall back to the global value set by
-`mp_log_set_persona()`. Phase 1 has one persona so the value is uniform; phase
-2 gives each virtual IP its own (see [`ROADMAP.md`](ROADMAP.md)). Event names
-and notable `data` fields are listed in the top-level README.
+`mp_log_set_persona()`. Each virtual IP can therefore emit events for its own
+persona. Event names and operational fields are listed in
+[`OPERATIONS.md`](OPERATIONS.md#event-schema).
 
 ## Boot sequence (`main/micropot_main.c`)
 
-1. `nvs_flash_init()`.
-2. Resolve persona (Kconfig) and brand (registry); apply brand OUI/hostname.
-3. `mp_net_init()` — bring up WiFi before any socket exists.
-4. `mp_log_init()` — boot counter, queue, logger task.
-5. If the persona's transport is `s419`, initialise `mp_stack419` from the
-   brand's `stack419` behaviour blob and select the backend.
-6. Register services, wait for an IP, start them, emit `net.up`/`svc`.
-7. Spawn the passive `stats_task` (heap/PSRAM/sessions/RSSI health line).
+1. Initialise NVS and `mp_cfg`, then register management configuration keys.
+2. Register brands and wire profiles; resolve the runtime/Kconfig primary
+   persona and load the virtual-device table.
+3. Resolve the primary brand, then call `mp_net_init()` to apply its OUI and
+   persona hostname and bring up WiFi before any socket exists.
+4. Install `mp_vif` alias input handling and initialise `mp_log` (boot
+   counter, queue and logger task).
+5. Initialise every referenced wire profile, select the primary transport
+   backend and register service-port configuration and service operations.
+6. Wait for the primary IP, emit `net.up`, start matching service instances
+   and emit `svc` events.
+7. Start the dedicated management service and serial CLI; emit virtual-device
+   inventory and configuration-coherence warnings.
+8. Start `mp_perf` and, only when compiled in, the optional link-probe task.

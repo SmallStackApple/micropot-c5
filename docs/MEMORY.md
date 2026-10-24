@@ -20,9 +20,13 @@ idf.py size
 | `nvs` | data/nvs | 0x9000 | 24 KB | boot counter, config |
 | `phy_init` | data/phy | 0xf000 | 4 KB | PHY calibration |
 | `factory` | app | 0x10000 | 3 MB | application image |
-| `storage` | data/spiffs | 0x310000 | 4 MB | reserved for the phase-2 writable overlay |
+| `storage` | data/spiffs | 0x310000 | 4 MB | reserved for the planned writable overlay |
 
-## Static usage (baseline, phase 1)
+## Static usage (historical baseline)
+
+These figures are a phase-1 reference, not a current firmware measurement.
+Run `idf.py size` after dependency or memory-layout changes and update the
+table deliberately rather than treating it as a live budget.
 
 | Region | Used | Total | Free |
 |--------|------|-------|------|
@@ -38,13 +42,29 @@ idf.py size
 | lwIP connection task stack | 4 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps` |
 | s419 connection task stack | 8 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`, same mechanism |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |
-| UDP listener task stack | 4 KB × listener | **PSRAM** | phase-2 UDP services |
+| UDP listener task stack | 4 KB × listener | **PSRAM** | future UDP application services |
 | event queue | 24 × `sizeof(mp_evt_t)` ≈ 11 KB | **PSRAM** | `xQueueCreateWithCaps`, bounded drop-on-full |
 | s419 RX/TX rings | 4 KB + 16 KB per TCB | **PSRAM** (fallback HP) | allocated at SYN, freed early — see below |
 | wolfSSH KEX + channel | several KiB per in-flight KEX | **PSRAM for ≥2 KB**, else HP | `XMALLOC_USER` override, see below |
 | logger task stack | 6 KB | HP SRAM | does NVS + sockets, deliberately internal |
 
-### Policy
+## Runtime resource budgets
+
+Three independent pools dominate runtime capacity. Current values are
+reported by `system.perf` and management `status`:
+
+| Pool | Holds | Cost model | Watch |
+|---|---|---|---|
+| s419 TCBs (PSRAM) | honeypot and management TCP connections | established TCB = `rx_cap + tx_cap` (default 20 KiB); TIME_WAIT releases its rings | `tcb_estab`, `syn_recv`, `time_wait`, `tcbs` |
+| wolfSSL/wolfSSH | SSH KEX working set and channel buffers | tens of KiB per in-flight KEX; gated by `ssh.preauth_max` | `wolf_cur`, `wolf_peak` |
+| Internal SRAM | lwIP, task stacks and small wolf allocations | mostly fixed footprint plus small per-session costs | `heap_free`, `heap_min`, `lwip_tcp_pcb`, `pbuf` |
+
+Worst-case s419 ring capacity is approximately `stack.tcbs ×
+(stack.rx_cap + stack.tx_cap)`. The defaults are 96 × 20 KiB, about 1.9 MiB
+of the 8 MiB PSRAM. Configuration keys are listed in
+[`OPERATIONS.md`](OPERATIONS.md#configuration).
+
+## Policy
 
 - **Connection stacks live in PSRAM** (`xTaskCreateWithCaps`): the
   connection/accept/UDP tasks never touch flash, so the cache-disable

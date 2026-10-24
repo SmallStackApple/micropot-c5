@@ -104,7 +104,8 @@ Notes:
 
 ## 5. PC-side tools
 
-Use `python`, not `python3`:
+The Python scripts use only the standard library; no `pip install` step is
+required. Use `python`, not `python3`:
 
 ```powershell
 # Collector (allow it through Windows Firewall on private networks)
@@ -144,7 +145,9 @@ make -C test/host
 ```
 
 MSYS2 can build some of the targets, but `test_linekit` needs
-`socketpair()` and may not link. WSL2 is the supported path.
+`socketpair()` and may not link. WSL2 is the supported path. Additional
+regression and hardware checks are described in
+[`TESTING.md`](TESTING.md).
 
 ## 7. Shell helpers
 

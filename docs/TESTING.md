@@ -1,0 +1,118 @@
+# Testing and regression
+
+Host tests, firmware builds and hardware checks cover different risks. A
+passing host suite does not validate WiFi, wire fingerprints, flash layout or
+concurrent on-device memory use.
+
+## Host unit tests
+
+The host suite compiles pure component sources directly with ESP/lwIP stubs.
+It currently covers configuration, credential hashing, event building, HTTP
+form parsing, line editing (including echo/IAC) and stack419 packet helpers.
+
+```sh
+make -C test/host
+```
+
+A successful run ends with `ALL HOST TESTS PASSED`. Remove host binaries with:
+
+```sh
+make -C test/host clean
+```
+
+The tests require GCC, GNU make, POSIX sockets and OpenSSL. On Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential libssl-dev make
+```
+
+Native Windows is not supported for this suite; use WSL2. See
+[`BUILD-WINDOWS.md`](BUILD-WINDOWS.md#6-host-unit-tests-wsl2) for setup.
+
+## Python tools
+
+The scripts under `tools/` use only the Python 3 standard library. A quick
+syntax check can be run without device access:
+
+```sh
+python3 -m compileall -q tools
+```
+
+On Windows use `python` instead of `python3`. This checks syntax only; signed
+control-channel and collector behaviour still need integration testing.
+
+## Firmware build
+
+Use the locked ESP-IDF v6.1 environment:
+
+```sh
+idf.py set-target esp32c5     # first time only
+idf.py build
+idf.py size
+```
+
+The build also verifies that the pinned wolfSSL/wolfSSH sources still match
+the patch anchors. Run `idf.py size` after changing buffers, task stacks or
+memory policy and compare the result with [`MEMORY.md`](MEMORY.md).
+
+## Golden event-stream regression
+
+This check needs hardware. Capture equivalent interactions with old and new
+firmware, then compare their event streams:
+
+```sh
+python3 tools/log_collector.py --out logs/baseline &     # old firmware
+python3 tools/mock_client.py --host <ip> --persona camera --mode all
+
+python3 tools/log_collector.py --out logs/candidate &    # new firmware
+python3 tools/mock_client.py --host <ip> --persona camera --mode all
+
+python3 tools/golden_check.py logs/baseline/micropot-*.jsonl \
+                              logs/candidate/micropot-*.jsonl --ignore sid
+```
+
+Run the collectors and attackers in separate terminals as appropriate. Keep
+network conditions and persona configuration consistent between captures.
+
+## Real-tool persona validation
+
+Run these checks only against your own isolated lab device:
+
+```sh
+ip=<device-ip>
+nmap -O --osscan-guess $ip
+nmap -sV -p21,22,23,80 $ip
+nmap --script ssh2-enum-algos -p22 $ip
+ssh root@$ip
+hydra -l root -P wordlist.txt ssh://$ip
+lftp -u root,toor $ip -e "ls /etc; get /etc/passwd; bye"
+curl -i http://$ip/nonexistent
+```
+
+For `linux-419`, expect Linux 4.19-oriented OS guesses and service identities
+including vsftpd 3.0.3, OpenSSH 7.9p1 and Apache 2.4.38. The example Linux
+persona credential is `root` / `toor`; confirm current brand data when using
+custom credentials.
+
+`tools/fingerprint_check.sh` wraps fingerprint checks and requires nmap. OS
+detection may require elevated privileges (and Npcap on Windows).
+
+## Load and resource checks
+
+After memory, listener or stack changes, repeat representative concurrent
+connections, SSH pre-authentication floods and connection-churn tests. Watch:
+
+- `svc.overload`, `log.dropped` and `session.reaped` events
+- `system.perf` / management `status` heap, PSRAM, TCB and session watermarks
+- unexpected task-watchdog resets or collector-induced stalls
+
+Leave console event echo and periodic link probes disabled during load tests.
+Record firmware configuration with results because session, ring, TCB and
+pre-authentication limits materially change capacity.
+
+## Documentation-only changes
+
+For documentation-only work, check relative links, referenced commands and
+`git diff --check`. Run host/Python checks when available, but do not claim
+that they prove unchanged firmware behaviour; hardware validation remains a
+separate step.

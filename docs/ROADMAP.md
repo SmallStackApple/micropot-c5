@@ -1,61 +1,79 @@
 # Roadmap
 
-## Phase 1 — single virtual device (done)
+This roadmap describes the current tree, not the original phase-1 plan.
+Implemented items still require the hardware validation matrix appropriate to
+each change; see [`TESTING.md`](TESTING.md).
 
-Single device IP hosting concurrent, brand-driven honeypot services
-(Telnet + HTTP + banner SSH + vsftpd/Apache/OpenSSH for the Linux persona)
-with structured JSON event logging to a PC collector. The architecture is
-protocol- and brand-agnostic: adding a protocol or brand is a pure add-on.
+## Completed baseline
 
-## Phase 2 — multi virtual device (in progress)
+### Single-device honeypot
 
-One ESP32 hosts several personas at once, each owning a virtual IPv4 address
-on the same NIC, each with its own brand, services and filesystem overlay.
+- Brand-driven HIKVISION camera, TP-LINK router, HP printer and Linux 4.19
+  personas on a primary IPv4 address.
+- Telnet, HTTP, FTP, banner-level SSH and real SSH-2.0 services.
+- Brand-agnostic service interpreters and a protocol-agnostic JSON event bus.
+- UDP/TCP collection, bounded queues and a shared session-overload budget.
 
-### Groundwork already landed
+### Multiple virtual devices
 
-These are additive: the default single-persona, single-IP behaviour is
-unchanged.
+- Primary address plus up to seven configurable IPv4 persona aliases and a
+  dedicated management address.
+- Per-session persona attribution and per-`(vaddr, port)` listener matching.
+- Alias ARP/input diversion through `mp_vif` and the lwIP input hook.
+- Independent persona and wire-profile binding per virtual device.
+- Runtime primary-persona selection and NVS-backed alias configuration.
 
-- **Per-session persona in events.** `mp_session_t.persona` is stamped by the
-  transport from `mp_listener_cfg_t.persona` and copied into each `mp_evt_t`
-  by `mp_evt_begin`; the logger prefers it over the global
-  `mp_log_set_persona()` value. Services set it from `svc->persona`.
-- **Persona lookups.** `mp_persona_by_vaddr()` indexes the persona table by
-  `bind.vaddr`; `mp_persona_set_active()` lets the active persona be chosen
-  at runtime instead of by the Kconfig choice.
-- **Filesystem write interface.** `mpfs_overlay_init/write/remove()` exist as
-  documented stubs (`ESP_ERR_NOT_SUPPORTED`) so services can be written
-  against them before the LittleFS backing lands.
+### Runtime management and observability
 
-### Remaining work
+- Validated NVS configuration with live/reboot-applied keys and audit events.
+- Signed UDP/TCP control channel, serial rescue CLI and multi-device web UI.
+- Runtime performance events and heap, PSRAM, TCB and session watermarks.
+- Configurable log queue, TCP transport and SPIFFS spillover controls.
 
-- **Multi virtual IP.** Assign one non-zero `bind.vaddr` per persona (and
-  give each ICMP/DHCP-less alias to the netif), then generalise
-  `mp_registry` from "global service singletons" to "(persona, bind)
-  instances" — every service currently owns one static listener, so a real
-  second instance needs per-instance service state. Prerequisite spike:
-  confirm lwIP/`esp_netif` carries multiple IPv4 addresses on one netif.
-- **HTTP on `mp_xport`.** `esp_http_server` binds `INADDR_ANY` and cannot
-  serve per-IP. The Apache-style server (`mp_apache`) already runs on
-  `mp_xport` and binds a specific `vaddr`; phase 2 unifies HTTP there and
-  drops the `esp_http_server` path. (Deferred: it would remove the vendor
-  brand login pages shipped in phase 1.)
-- **Writable filesystem overlay.** Turn the `mpfs_overlay_*` stubs into a
-  **LittleFS** mount of the `storage` partition; make `mpfs_lookup()` /
-  `mpfs_children()` consult the overlay first. Wire into the shell
-  (`wget -O`, redirections) and FTP (`STOR`/`MKD`/`DELE`).
-- **UDP services.** `mp_udp_listener` is ready (pseudo-sessions, PSRAM
-  task); add the first brand UDP behaviours (DNS / SNMP / SSDP) and start
-  them from the service registry.
-- **Runtime persona selection.** `mp_persona_set_active()` is the hook; add
-  a small `mp_config` layer that loads the persona set from NVS/JSON.
-- **Hardware validation.** The refactor and memory changes were verified by
-  build + host tests only; re-run the golden event-stream check, an nmap
-  `-O`/`-sV` pass and a hydra/flood pass on the board.
+### Linux 4.19 wire and application behaviour
 
-## Later phases (sketch)
+- Raw-packet stack419 engine with `s419` transport, mini TCP session machine,
+  Linux-oriented ISN/options/reset/ICMP behaviour and bounded TCB resources.
+- Apache, OpenSSH and vsftpd-compatible application identities over the
+  engine, plus a bash-flavoured shell and read-only fake filesystem.
+- PSRAM-aware task, ring and wolfSSH allocation policies.
 
-- Attacker-uploaded artefacts and persistence simulation on the overlay.
-- More brands/protocols per persona; per-persona clock drift.
-- PC-side correlation/analysis tooling over the JSONL event stream.
+## Remaining work
+
+### Writable filesystem overlay
+
+Implement the existing `mpfs_overlay_*` interface with a LittleFS-backed
+`storage` partition. Make lookup and directory enumeration consult the
+overlay, then connect shell redirection/downloads and FTP write commands.
+Define per-persona isolation, quotas and reset/retention behaviour before
+enabling persistent attacker artefacts.
+
+### UDP application services
+
+`mp_udp_listener` provides the listener and pseudo-session groundwork. Add
+and register the first brand behaviours (for example DNS, SNMP or SSDP), then
+extend event correlation and regression fixtures for UDP interactions.
+
+### HTTP convergence (optional simplification)
+
+Vendor `mp_http_ui` pages still use `esp_http_server` and serve only the
+primary address, while `mp_apache` runs on `mp_xport`. A unified transport
+path would make per-alias vendor HTTP possible, but must preserve existing
+brand login pages and behaviour. This is an architectural simplification,
+not a prerequisite for the current alias support.
+
+### Hardware validation and maintenance
+
+- Repeat golden event-stream checks after protocol or registry changes.
+- Re-run nmap `-O`/`-sV`, SSH algorithm, FTP and credential-interaction checks.
+- Exercise SSH pre-auth, connection churn, log outages and session floods
+  while recording resource watermarks.
+- Revisit static memory figures and pinned wolfSSL/wolfSSH patch anchors when
+  dependencies or ESP-IDF versions change.
+
+## Later ideas
+
+- Attacker-uploaded artefact inspection and persistence simulation.
+- More brands and protocols per persona; per-persona clock drift.
+- Richer PC-side correlation and analysis over JSONL event streams.
+- Automated integration tests for the control channel and web UI.

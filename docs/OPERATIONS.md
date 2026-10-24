@@ -1,0 +1,173 @@
+# Operating MicroPot-C5
+
+This guide covers day-to-day operation on an isolated lab network. For the
+initial firmware build see the top-level [`README.md`](../README.md) or
+[`BUILD-WINDOWS.md`](BUILD-WINDOWS.md).
+
+## Collector and first interaction
+
+Start the collector on the PC attached to the same isolated LAN:
+
+```sh
+python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both
+```
+
+On Windows use `python tools\log_collector.py ...` and allow Python through
+Windows Firewall on private networks. Events are appended to
+`logs/micropot-YYYYMMDD.jsonl`.
+
+In `idf.py menuconfig` → *MicroPot-C5 honeypot*, set at least:
+
+- WiFi SSID and password
+- Collector IPv4 address (`Log host`) and port
+- Primary persona (camera, router, printer or Linux 4.19)
+
+After flashing, the serial log prints the primary address, for example
+`honeypot online at 192.168.1.100`. Exercise it with:
+
+```sh
+python3 tools/mock_client.py --host 192.168.1.100 --persona camera --mode all
+```
+
+Real-client and fingerprint validation examples are in
+[`TESTING.md`](TESTING.md).
+
+## Event schema
+
+The collector receives one JSON object per line:
+
+```json
+{"v":1,"ts":123456,"boot":7,"seq":1042,"sid":33,"evt":"telnet.login_attempt",
+ "proto":"telnet","persona":"ipcam-01",
+ "sip":"192.168.1.66","sport":51023,"dip":"192.168.1.100","dport":23,
+ "data":{"user":"admin","pass":"12345","result":"fail","attempt":1}}
+```
+
+- `ts` is milliseconds since boot.
+- `boot` is an NVS-backed boot counter.
+- `sid` correlates connect/login/command/disconnect events for one session.
+- `persona` identifies the virtual device associated with the session.
+- UDP pseudo-sessions keyed by peer are prepared for future UDP services.
+
+Event types include `net.up`, `svc`, `svc.overload`, `telnet.connect`,
+`telnet.login_attempt`, `telnet.command`, `telnet.disconnect`, `http.request`,
+`http.login_attempt`, `http.notfound`, `ssh.connect`, `ssh.banner`,
+`ssh.disconnect`, `ssh.auth_attempt`, `ssh.command`, `ftp.login_attempt`,
+`ftp.download`, `system.config`, `system.config_warn`, `system.perf` and
+`log.dropped`.
+
+Notable fields and behaviour:
+
+- `telnet.disconnect.reason` is one of `logout`, `reboot`, `timeout`,
+  `closed`, `auth_failed` or `send_error`.
+- `ssh.banner.client` holds the client version string.
+- `svc.overload` is emitted when `CONFIG_MICROPOT_MAX_SESSIONS` is exhausted.
+- `system.perf` and management `status` expose runtime memory and session
+  watermarks; see [`MEMORY.md`](MEMORY.md).
+
+Console event echo is disabled by default (`CONFIG_MICROPOT_LOG_CONSOLE`).
+Enable it only for active development, not flood testing: blocking UART
+output can starve the idle task. The collector remains the primary event sink.
+
+## Configuration
+
+Configuration has two layers:
+
+- **Build time:** `menuconfig`, `main/Kconfig.projbuild` and
+  `sdkconfig.defaults` provide WiFi, network, service-port, session, persona,
+  virtual-device, management and logging defaults.
+- **Runtime:** `mp_cfg` stores validated overrides in NVS namespace `mpc`.
+  Runtime values win over Kconfig defaults. Changes are persisted and audited
+  with `system.config` events.
+
+Keys marked `needs_reboot` are stored remotely but applied only after the
+`reboot` command. Other keys take effect immediately.
+
+| Live-immediate keys | Reboot-applied keys |
+|---|---|
+| `log.console`, `perf.int_s`, `perf.heap_kb` | `wifi.ssid`, `wifi.pass`, `net.mac`, `net.hostname` |
+| `cred.root`, `cred.admin` (shadow re-hashes on change) | `persona` (empty = Kconfig default) |
+| `ctl.psk`, `ctl.admin` | `port.telnet`, `port.http`, `port.ssh`, `port.ftp` |
+| `ssh.preauth_max` (1–8 KEX concurrency gate) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |
+| `sess.idle_s` (0 = disabled) | `log.host`, `log.port`, `log.tcp` |
+| `probe.enabled` (default off), `probe.int_s` | `log.queue` (8–128), `log.ring` (SPIFFS spillover) |
+| | `stack.tcbs`, `stack.synrecv`, `stack.rx_cap`, `stack.tx_cap` |
+
+`stack.rx_cap` also shapes the advertised TCP window and therefore the
+fingerprint. Change it deliberately. `sess.idle_s` reaps parked connections
+and emits `session.reaped`; its default of zero matches a normal sshd that
+does not impose this application-level timeout.
+
+Optional ICMP/ARP link probes are compiled in only when enabled in Kconfig
+and remain silent by default because periodic probes are unlike normal host
+traffic.
+
+See [`MEMORY.md`](MEMORY.md) for the connection, TCB and wolfSSH budgets.
+
+## Management plane
+
+The control service uses a dedicated virtual-device address (`mgmt.ip`) with
+no honeypot persona attached. It never shares a honeypot IP. It answers signed
+requests only from `ctl.admin`; `0.0.0.0` disables the source-address
+restriction but still requires the PSK. Other sources see a host with closed
+ports and a filtered control port.
+
+The channel accepts one request per UDP datagram or TCP line:
+
+```text
+id=1 ts=1730000000 cmd=set k=log.port v=514 mac=<hmac-sha256>
+```
+
+The HMAC-SHA256 key is `ctl.psk`; the signed message is everything before
+` mac=`. Timestamps are monotonic per boot. Replies are JSON.
+
+Use the Python client:
+
+```sh
+python3 tools/micropotctl.py --host <mgmt-ip> --psk ... status
+```
+
+It supports `--tcp`, `--raw` and the commands `ping`, `status`, `list`, `get`,
+`set`, `unset`, `reset`, `log.stats`, `log.test` and `reboot`.
+
+The serial `micropot>` REPL provides the same command set without HMAC as a
+local rescue path. The default PSK `change-me` emits a
+`system.config_warn` event at boot and should be replaced.
+
+## Management web UI
+
+`tools/micropot_web.py` is a standard-library-only, multi-device dashboard
+using the signed control protocol and the collector's JSONL files:
+
+```sh
+cp tools/devices.example.json tools/devices.json   # edit hosts + PSKs
+python3 tools/log_collector.py --host 0.0.0.0 --port 9999 &
+python3 tools/micropot_web.py                      # http://127.0.0.1:8080
+```
+
+On Windows, use `copy` instead of `cp` and start the collector in a separate
+terminal.
+
+The UI provides per-device status, live JSONL filtering, runtime config
+editing, sensitive-key warnings and tiered confirmation for destructive
+commands. `tools/devices.json` is git-ignored. A PSK written as
+`"${ENV_VAR}"` is read from the environment instead of stored directly.
+
+The UI binds `127.0.0.1` by default. LAN exposure requires an explicit bind
+address and a token:
+
+```sh
+python3 tools/micropot_web.py --bind 0.0.0.0 --token <secret>
+```
+
+`MICROPOT_WEB_TOKEN` can supply the token through the environment.
+
+## Logging reliability
+
+UDP logging is best effort and cannot detect a silently dead collector. Use
+`log.tcp=true` when the SPIFFS ring spillover must preserve coverage through
+collector outages. Logging uses bounded connect/send timeouts so an
+unreachable collector cannot stall honeypot sessions.
+
+The fake filesystem is currently read-only. Uploads are simulated rather
+than persistently stored; see [`ROADMAP.md`](ROADMAP.md).

@@ -17,9 +17,9 @@ edits to shared core code. This document is the checklist.
 3. Add the protocol behaviour structs your services define (e.g.
    `mp_telnet_behavior.h`); brand data lives here, not in the service.
 4. List the component in `main/CMakeLists.txt` `REQUIRES` and register it in
-   `select_brand()` in `main/micropot_main.c`.
+   `register_all()` in `main/micropot_main.c`.
 5. Add a persona entry in `components/mp_core/mp_persona.c` (id, brand id,
-   service list, hostname, optional `transport`).
+   service list, hostname, optional `wire` profile).
 
 ## Add a protocol
 
@@ -37,12 +37,31 @@ edits to shared core code. This document is the checklist.
 
 No `mp_core`/`mp_brand.h` edits are required.
 
-## Add a persona / virtual IP (phase 2)
+## Add a persona / virtual IP
 
-Services already carry `mp_bind_t {vaddr, port}` and personas carry a
-`bind`. Give a persona a non-zero `vaddr`, register its services for that
-address, and start them through the per-IP registry path. See
-[`ROADMAP.md`](ROADMAP.md) for the multi-IP work items.
+Add the persona to `s_personas` in `components/mp_core/mp_persona.c` with its
+brand id, service list, hostname and optional wire profile. Select it as the
+primary with Kconfig or the runtime `persona` key. For an alias, assign its id
+to a `vdev1..7.persona` key and configure the matching `.ip`; aliases require
+a packet-engine wire profile and a reboot.
+
+Services carry `mp_bind_t {vaddr, port}` and the registry creates the required
+per-IP instances. See [`PERSONAS.md`](PERSONAS.md) for runtime behaviour and
+current alias limitations.
+
+## Add a wire profile
+
+Define the parameter block and `mp_wprof_t` next to the packet engine (see
+`mp_wprof_linux419`), register the profile in `register_all()` and reference
+its id from a persona. Keep the wire profile independent of brand data.
+
+## Add a configuration key
+
+Register an `mp_cfg_key_t` in the component that owns the setting. Validation,
+NVS persistence, audit events, control-channel access and serial CLI access
+come from `mp_cfg`. Mark keys `needs_reboot` when listeners or network state
+cannot be rebuilt safely in place, and supply an `on_change` hook for live
+settings.
 
 ## Conventions
 
