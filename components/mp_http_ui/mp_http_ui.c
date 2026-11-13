@@ -206,6 +206,11 @@ static esp_err_t http_start(mp_service_t *svc)
     config.max_open_sockets = 5;
     config.lru_purge_enable = true;
     config.stack_size = 8192;
+    struct ifreq iface = { 0 };
+    if (svc->bind.if_name && svc->bind.if_name[0]) {
+        strlcpy(iface.ifr_name, svc->bind.if_name, sizeof(iface.ifr_name));
+        config.if_name = &iface;
+    }
 
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &config);

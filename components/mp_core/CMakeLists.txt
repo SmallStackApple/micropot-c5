@@ -11,6 +11,6 @@ idf_component_register(
         "mp_xport.c"
         "mp_xport_lwip.c"
     INCLUDE_DIRS "include"
-    REQUIRES esp_netif lwip esp_wifi mp_cfg
+    REQUIRES esp_netif lwip mp_cfg
     PRIV_REQUIRES esp_timer heap
 )

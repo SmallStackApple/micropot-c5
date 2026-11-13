@@ -32,6 +32,43 @@ python3 tools/mock_client.py --host 192.168.1.100 --persona camera --mode all
 Real-client and fingerprint validation examples are in
 [`TESTING.md`](TESTING.md).
 
+## Network interfaces
+
+WiFi STA and W5500 SPI Ethernet can run independently or concurrently. Kconfig
+controls which drivers are compiled, their default enable state, W5500 pins,
+and each interface's DHCP/static-IP configuration. Runtime overrides are
+applied on the next boot:
+
+| Key | Values | Purpose |
+|---|---|---|
+| `net.wifi_on` | `true` / `false` | Enable compiled WiFi support |
+| `net.eth_on` | `true` / `false` | Enable compiled W5500 support |
+| `net.default` | `wifi` / `w5500` | Default route, legacy getters and alias carrier |
+| `net.scope` | `default` / `both` | Serve the primary persona on the default NIC or both NICs |
+| `net.wifi_mac`, `net.eth_mac` | unicast MAC / empty | Per-interface complete MAC override |
+| `net.mac` | unicast MAC / empty | Legacy override for the default interface only |
+| `net.hostname` | string / empty | DHCP hostname override on enabled interfaces |
+
+`default` scope uses lwIP interface binding, including HTTP and FTP PASV, so
+DHCP address renewal does not require rebinding listeners. `both` scope serves
+the same persona on both physical primary IPs; it does not create a second
+persona. Virtual and management aliases remain on the default interface.
+At least one interface and the selected default interface must be enabled;
+`both` scope requires both. Duplicate physical IPs or MACs are rejected or
+reported as configuration errors.
+
+For W5500, configure SPI host, SCLK, MISO, MOSI, CS, INT, RST and clock under
+*Network → W5500 SPI Ethernet*. The GPIO defaults are examples, not a promise
+about a particular carrier board. INT `-1` selects polling; RST `-1` means no
+software-controlled reset. Use 3.3 V logic and common ground. On ESP32-C5,
+SPI host id `1` corresponds to `SPI2_HOST`. W5500 static-IP settings are
+separate from the existing WiFi static-IP settings.
+
+The serial `status` command lists each enabled interface, its current IP/GW,
+the default interface and service scope. Secondary physical interfaces emit
+`net.up` events with an `if` field. RSSI is reported as `0` when WiFi is
+disabled or has no associated AP.
+
 ## Event schema
 
 The collector receives one JSON object per line:
@@ -85,7 +122,7 @@ Keys marked `needs_reboot` are stored remotely but applied only after the
 
 | Live-immediate keys | Reboot-applied keys |
 |---|---|
-| `log.console`, `perf.int_s`, `perf.heap_kb` | `wifi.ssid`, `wifi.pass`, `net.mac`, `net.hostname` |
+| `log.console`, `perf.int_s`, `perf.heap_kb` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
 | `cred.root`, `cred.admin` (shadow re-hashes on change) | `persona` (empty = Kconfig default) |
 | `ctl.psk`, `ctl.admin` | `port.telnet`, `port.http`, `port.ssh`, `port.ftp` |
 | `ssh.preauth_max` (1–8 KEX concurrency gate) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |

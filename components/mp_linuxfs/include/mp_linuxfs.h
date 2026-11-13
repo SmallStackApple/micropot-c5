@@ -40,7 +40,11 @@ typedef struct {
 const mpfs_node_t *mpfs_lookup(const mpfs_node_t *tree, size_t n,
                                const char *path);
 
-/** Enumerate direct children of @p dir (absolute). @return count. */
+/**
+ * Enumerate direct children of @p dir (absolute), writing at most @p max
+ * entries to @p out.
+ * @return Total number of matching children; this can be greater than @p max.
+ */
 size_t mpfs_children(const mpfs_node_t *tree, size_t n, const char *dir,
                      const mpfs_node_t **out, size_t max);
 

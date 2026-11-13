@@ -19,6 +19,7 @@
 
 #include "mp_cfg.h"
 #include "mp_log.h"
+#include "mp_net.h"
 #include "mp_perf.h"
 #include "mp_stack419.h"
 #include "mp_wolfmem.h"
@@ -54,11 +55,13 @@ static void perf_round(void)
     uint32_t dropped, queued;
     mp_log_stats(&dropped, &queued);
 
-    int rssi = 0;
+    int rssi = 0; /* 0 = not applicable (disabled or wired-only) */
+#if CONFIG_MICROPOT_WIFI_ENABLE
     wifi_ap_record_t ap = { 0 };
-    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    if (mp_net_if_enabled(MP_NET_IF_WIFI) && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         rssi = ap.rssi;
     }
+#endif
     float temp_c = -127.0f;
     if (s_tsens) {
         temperature_sensor_get_celsius(s_tsens, &temp_c);

@@ -103,7 +103,7 @@ static const char *hik_exec(const mp_session_t *s, const char *cmdline,
 {
     if (strcmp(cmdline, "ifconfig") == 0) {
         uint8_t mac[6];
-        mp_net_get_mac(mac);
+        mp_net_get_mac_for_ip(s->dst_ip, mac);
         snprintf(out, out_len,
                  "eth0      Link encap:Ethernet  HWaddr %02X:%02X:%02X:%02X:%02X:%02X\r\n"
                  "          inet addr:%u.%u.%u.%u  Bcast:%u.%u.%u.255  Mask:255.255.255.0\r\n"

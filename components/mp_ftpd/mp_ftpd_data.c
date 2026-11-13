@@ -158,7 +158,8 @@ void mp_ftpd_pasv_finish(ftp_t *f)
  * ftpd can accept data connections; the claiming control session owns the
  * slot, so cross-vdev confusion cannot happen. Started once — subsequent
  * ftpd instances share the pool. */
-esp_err_t mp_ftpd_pasv_pool_start(const mp_xport_backend_t *xport)
+esp_err_t mp_ftpd_pasv_pool_start(const mp_xport_backend_t *xport,
+                                  const char *if_name)
 {
     static bool s_started;
     if (s_started) {
@@ -173,6 +174,7 @@ esp_err_t mp_ftpd_pasv_pool_start(const mp_xport_backend_t *xport)
         mp_listener_cfg_t cfg = {
             .vaddr = 0,
             .port = PASV_PORT_BASE + (uint16_t)i,
+            .if_name = if_name,
             .name = "ftpd-data",
             .handler = pasv_data_task,
             .arg = &s_pasv[i],

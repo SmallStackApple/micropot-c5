@@ -68,6 +68,7 @@ typedef void (*mp_conn_handler_t)(mp_conn_t *conn, const mp_session_t *sess, voi
 typedef struct {
     uint32_t          vaddr;   /* network byte order; 0 = any */
     uint16_t          port;    /* host byte order */
+    const char       *if_name; /* optional lwIP interface binding, NULL = any */
     const char       *name;    /* used for task naming / logs */
     const char       *persona; /* persona id stamped on the session, or NULL */
     /* NULL or an ACL over the peer address (network byte order); false

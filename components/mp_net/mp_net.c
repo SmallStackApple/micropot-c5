@@ -2,270 +2,448 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
-#include "lwip/inet.h"
+#include "lwip/ip4_addr.h"
 
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
-#include "esp_timer.h"
-#include "esp_wifi.h"
+
 #include "mp_cfg.h"
 #include "mp_net.h"
+#include "mp_net_internal.h"
 #include "mp_util.h"
 
 static const char *TAG = "mp_net";
 
-#define WIFI_CONNECTED_BIT BIT0
+#define NET_IP_BIT(id) ((EventBits_t)(1U << (id)))
 
-/* Reconnect backoff: 1s, 2s, 4s ... capped, reset once an IP is obtained.
- * A wrong password otherwise makes the event handler spin at full rate. */
-#define WIFI_RECONNECT_BASE_MS 1000
-#define WIFI_RECONNECT_MAX_MS  30000
+typedef struct {
+    bool         enabled;
+    bool         link;
+    bool         connected;
+    esp_netif_t *netif;
+    uint8_t      mac[6];
+    uint32_t     ip;
+    uint32_t     gw;
+} net_state_t;
 
-static EventGroupHandle_t s_wifi_eg;
-static esp_netif_t       *s_sta_netif;
-static esp_timer_handle_t s_reconnect_timer;
-static uint8_t            s_mac[6];
-static uint32_t           s_ip;
-static uint32_t           s_gw;
-static unsigned           s_retry;
-static bool               s_reconnect_pending;
+static net_state_t       s_if[MP_NET_IF_COUNT];
+static EventGroupHandle_t s_net_eg;
+static mp_net_if_t        s_default_if;
+static bool               s_service_both;
 
-static void reconnect_cb(void *arg)
+static bool valid_default(const mp_cfg_value_t *v)
 {
-    (void)arg;
-    s_reconnect_pending = false;
-    ESP_LOGI(TAG, "reconnecting (attempt %u)...", s_retry);
-    esp_wifi_connect();
+    return strcmp(v->u.str, "wifi") == 0 || strcmp(v->u.str, "w5500") == 0;
 }
 
-static void schedule_reconnect(void)
+static bool valid_scope(const mp_cfg_value_t *v)
 {
-    s_retry++;
-    uint32_t delay_ms = WIFI_RECONNECT_BASE_MS << (s_retry - 1);
-    if (delay_ms > WIFI_RECONNECT_MAX_MS || s_retry > 20) {
-        delay_ms = WIFI_RECONNECT_MAX_MS;
-    }
-    if (!s_reconnect_pending) {
-        s_reconnect_pending = true;
-        esp_timer_start_once(s_reconnect_timer, (uint64_t)delay_ms * 1000);
-    }
-    ESP_LOGW(TAG, "disconnected, reconnecting in %u ms", (unsigned)delay_ms);
+    return strcmp(v->u.str, "default") == 0 || strcmp(v->u.str, "both") == 0;
 }
 
-static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
+static net_state_t *state_for_netif(esp_netif_t *netif)
 {
-    (void)arg;
-    (void)data;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        xEventGroupClearBits(s_wifi_eg, WIFI_CONNECTED_BIT);
-        schedule_reconnect();
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (s_if[i].netif == netif) {
+            return &s_if[i];
+        }
     }
+    return NULL;
 }
 
 static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
-        s_ip = e->ip_info.ip.addr;
-        s_gw = e->ip_info.gw.addr;
-        s_retry = 0;
-        if (s_reconnect_pending) {
-            esp_timer_stop(s_reconnect_timer);
-            s_reconnect_pending = false;
+    (void)base;
+    (void)id;
+    ip_event_got_ip_t *e = data;
+    net_state_t *st = state_for_netif(e->esp_netif);
+    if (!st) {
+        return;
+    }
+    st->ip = e->ip_info.ip.addr;
+    st->gw = e->ip_info.gw.addr;
+    st->connected = st->ip != 0;
+    if (st == &s_if[s_default_if]) {
+        esp_netif_set_default_netif(st->netif);
+    }
+    if (st->connected) {
+        int idx = (int)(st - s_if);
+        xEventGroupSetBits(s_net_eg, NET_IP_BIT(idx));
+        char ip[16];
+        mp_ip4_str(st->ip, ip, sizeof(ip));
+        ESP_LOGI(TAG, "%s got IP %s", mp_net_if_name(idx), ip);
+        for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+            if (i != idx && s_if[i].connected && s_if[i].ip == st->ip) {
+                ESP_LOGE(TAG, "%s and %s have the same IPv4 address",
+                         mp_net_if_name(idx), mp_net_if_name(i));
+            }
         }
-        char buf[16];
-        mp_net_get_ip_str(buf, sizeof(buf));
-        ESP_LOGI(TAG, "got IP %s", buf);
-        xEventGroupSetBits(s_wifi_eg, WIFI_CONNECTED_BIT);
     }
 }
 
-#ifdef CONFIG_MICROPOT_USE_STATIC_IP
-static esp_err_t apply_static_ip(void)
+static void on_lost_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    esp_netif_dhcpc_stop(s_sta_netif);
-    esp_netif_ip_info_t info = { 0 };
-    if (inet_pton(AF_INET, CONFIG_MICROPOT_STATIC_IP, &info.ip) != 1 ||
-        inet_pton(AF_INET, CONFIG_MICROPOT_STATIC_NETMASK, &info.netmask) != 1 ||
-        inet_pton(AF_INET, CONFIG_MICROPOT_STATIC_GW, &info.gw) != 1) {
-        ESP_LOGE(TAG, "invalid static IP configuration");
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    /* Disconnect handlers clear state eagerly; this also covers DHCP lease
+     * loss while the netif itself remains administratively up. */
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        esp_netif_ip_info_t info = { 0 };
+        if (s_if[i].netif && esp_netif_get_ip_info(s_if[i].netif, &info) == ESP_OK &&
+            info.ip.addr == 0) {
+            mp_net_clear_ip(i);
+        }
+    }
+}
+
+void mp_net_set_link(mp_net_if_t id, bool up)
+{
+    if (id < 0 || id >= MP_NET_IF_COUNT) {
+        return;
+    }
+    s_if[id].link = up;
+    ESP_LOGI(TAG, "%s link %s", mp_net_if_name(id), up ? "up" : "down");
+    if (!up) {
+        mp_net_clear_ip(id);
+    }
+}
+
+void mp_net_clear_ip(mp_net_if_t id)
+{
+    if (id < 0 || id >= MP_NET_IF_COUNT) {
+        return;
+    }
+    s_if[id].ip = 0;
+    s_if[id].gw = 0;
+    s_if[id].connected = false;
+    if (s_net_eg) {
+        xEventGroupClearBits(s_net_eg, NET_IP_BIT(id));
+    }
+}
+
+esp_err_t mp_net_register_netif(mp_net_if_t id, esp_netif_t *netif)
+{
+    if (id < 0 || id >= MP_NET_IF_COUNT || !netif) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t err = esp_netif_set_ip_info(s_sta_netif, &info);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_netif_set_ip_info failed: %s", esp_err_to_name(err));
+    s_if[id].netif = netif;
+    if (id == s_default_if) {
+        return esp_netif_set_default_netif(netif);
+    }
+    return ESP_OK;
+}
+
+esp_err_t mp_net_apply_hostname(mp_net_if_t id, const char *hostname)
+{
+    char configured[48];
+    mp_cfg_str("net.hostname", configured, sizeof(configured));
+    const char *use_hostname = configured[0] ? configured : hostname;
+    if (!use_hostname || !use_hostname[0]) {
+        return ESP_OK;
+    }
+    esp_err_t err = esp_netif_set_hostname(s_if[id].netif, use_hostname);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "%s DHCP hostname set to '%s'", mp_net_if_name(id), use_hostname);
     }
     return err;
 }
-#endif
+
+esp_err_t mp_net_prepare_mac(mp_net_if_t id, const uint8_t mac_oui[3])
+{
+    const char *key = id == MP_NET_IF_WIFI ? "net.wifi_mac" : "net.eth_mac";
+    char configured[24];
+    mp_cfg_str(key, configured, sizeof(configured));
+    if (!configured[0] && id == s_default_if) {
+        /* Backward compatibility: the historical single override belongs to
+         * the selected default interface. A secondary NIC must never copy it. */
+        mp_cfg_str("net.mac", configured, sizeof(configured));
+    }
+
+    uint8_t mac[6] = { 0 };
+    bool have_override = configured[0] && mp_parse_mac(configured, mac);
+    if (configured[0] && !have_override) {
+        ESP_LOGW(TAG, "%s MAC override '%s' invalid; using generated MAC",
+                 mp_net_if_name(id), configured);
+    }
+    if (!have_override) {
+        esp_mac_type_t type = id == MP_NET_IF_WIFI ? ESP_MAC_WIFI_STA : ESP_MAC_ETH;
+        esp_err_t err = esp_read_mac(mac, type);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (mac_oui && (mac_oui[0] | mac_oui[1] | mac_oui[2])) {
+            memcpy(mac, mac_oui, 3);
+        }
+    }
+
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        static const uint8_t zero[6] = { 0 };
+        if (i != id && s_if[i].enabled && memcmp(s_if[i].mac, zero, 6) != 0 &&
+            memcmp(s_if[i].mac, mac, 6) == 0) {
+            ESP_LOGE(TAG, "%s and %s resolve to the same MAC",
+                     mp_net_if_name(id), mp_net_if_name(i));
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    memcpy(s_if[id].mac, mac, 6);
+    ESP_LOGI(TAG, "%s MAC %02x:%02x:%02x:%02x:%02x:%02x%s",
+             mp_net_if_name(id), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+             have_override ? " (override)" : "");
+    return ESP_OK;
+}
+
+esp_err_t mp_net_apply_static_ip(mp_net_if_t id, const char *ip,
+                                 const char *netmask, const char *gw)
+{
+    esp_err_t err = esp_netif_dhcpc_stop(s_if[id].netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        return err;
+    }
+    ip4_addr_t parsed_ip, parsed_mask, parsed_gw;
+    if (ip4addr_aton(ip, &parsed_ip) != 1 ||
+        ip4addr_aton(netmask, &parsed_mask) != 1 ||
+        ip4addr_aton(gw, &parsed_gw) != 1) {
+        ESP_LOGE(TAG, "%s has invalid static IP configuration", mp_net_if_name(id));
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_netif_ip_info_t info = {
+        .ip.addr = parsed_ip.addr,
+        .netmask.addr = parsed_mask.addr,
+        .gw.addr = parsed_gw.addr,
+    };
+    return esp_netif_set_ip_info(s_if[id].netif, &info);
+}
 
 esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
 {
-    /* runtime-overridable WiFi credentials (applied on the next boot) */
+#if CONFIG_MICROPOT_WIFI_ENABLE
+#define WIFI_DEFAULT true
+#else
+#define WIFI_DEFAULT false
+#endif
+#if CONFIG_MICROPOT_W5500_ENABLE
+#define ETH_DEFAULT true
+#else
+#define ETH_DEFAULT false
+#endif
+#if CONFIG_MICROPOT_DEFAULT_W5500
+#define DEFAULT_NAME "w5500"
+#else
+#define DEFAULT_NAME "wifi"
+#endif
+#if CONFIG_MICROPOT_SERVICES_BOTH
+#define SCOPE_DEFAULT "both"
+#else
+#define SCOPE_DEFAULT "default"
+#endif
     static const mp_cfg_key_t keys[] = {
-        { "wifi.ssid", MP_CFG_T_STR, { .u.str = CONFIG_MICROPOT_WIFI_SSID }, 0, 0, NULL, false, NULL, true },
-        { "wifi.pass", MP_CFG_T_STR, { .u.str = CONFIG_MICROPOT_WIFI_PASSWORD }, 0, 0, NULL, true, NULL, true },
-        /* full station MAC override; empty = brand OUI + factory tail */
+        { "net.wifi_on", MP_CFG_T_BOOL, { .u.b = WIFI_DEFAULT }, 0, 0, NULL, false, NULL, true },
+        { "net.eth_on", MP_CFG_T_BOOL, { .u.b = ETH_DEFAULT }, 0, 0, NULL, false, NULL, true },
+        { "net.default", MP_CFG_T_STR, { .u.str = DEFAULT_NAME }, 0, 0, valid_default, false, NULL, true },
+        { "net.scope", MP_CFG_T_STR, { .u.str = SCOPE_DEFAULT }, 0, 0, valid_scope, false, NULL, true },
+        /* Full per-interface overrides. Empty = legacy net.mac on the
+         * default interface, otherwise brand OUI + factory tail. */
+        { "net.wifi_mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
+        { "net.eth_mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
         { "net.mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
-        /* DHCP hostname override; empty = persona hostname */
         { "net.hostname", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
     };
-    mp_cfg_register(keys, sizeof(keys) / sizeof(keys[0]));
-
-    s_wifi_eg = xEventGroupCreate();
-    if (!s_wifi_eg) {
-        return ESP_ERR_NO_MEM;
+    if (mp_cfg_register(keys, sizeof(keys) / sizeof(keys[0])) != 0) {
+        return ESP_FAIL;
     }
 
-    const esp_timer_create_args_t targs = {
-        .callback = reconnect_cb,
-        .name = "mp_wifi_rc",
-    };
-    ESP_ERROR_CHECK(esp_timer_create(&targs, &s_reconnect_timer));
+    s_if[MP_NET_IF_WIFI].enabled = mp_cfg_bool("net.wifi_on", WIFI_DEFAULT);
+    s_if[MP_NET_IF_W5500].enabled = mp_cfg_bool("net.eth_on", ETH_DEFAULT);
+    char selected[12];
+    mp_cfg_str("net.default", selected, sizeof(selected));
+    s_default_if = strcmp(selected, "w5500") == 0 ? MP_NET_IF_W5500 : MP_NET_IF_WIFI;
+    char scope[12];
+    mp_cfg_str("net.scope", scope, sizeof(scope));
+    s_service_both = strcmp(scope, "both") == 0;
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    s_sta_netif = esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &on_wifi, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &on_ip, NULL, NULL));
-
-    wifi_config_t wcfg = { 0 };
-    /* runtime-overridable; applied on the next boot */
-    char ssid[32], pass[64];
-    mp_cfg_str("wifi.ssid", ssid, sizeof(ssid));
-    mp_cfg_str("wifi.pass", pass, sizeof(pass));
-    strlcpy((char *)wcfg.sta.ssid, ssid, sizeof(wcfg.sta.ssid));
-    strlcpy((char *)wcfg.sta.password, pass, sizeof(wcfg.sta.password));
-    wcfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_LOGI(TAG, "station started, joining '%s'", ssid);
-
-    /* MAC selection: net.mac (full override) > brand OUI + factory tail >
-     * factory MAC. esp_wifi_set_mac() must be called while the interface
-     * is still disabled. */
-    uint8_t mac_override[6];
-    char mac_cfg[24];
-    mp_cfg_str("net.mac", mac_cfg, sizeof(mac_cfg));
-    bool have_override = mac_cfg[0] && mp_parse_mac(mac_cfg, mac_override);
-    if (mac_cfg[0] && !have_override) {
-        ESP_LOGW(TAG, "net.mac '%s' invalid (want aa:bb:cc:dd:ee:ff, "
-                 "unicast); falling back", mac_cfg);
+    if (!s_if[MP_NET_IF_WIFI].enabled && !s_if[MP_NET_IF_W5500].enabled) {
+        ESP_LOGE(TAG, "both network interfaces are disabled");
+        return ESP_ERR_INVALID_STATE;
     }
-    if (have_override) {
-        memcpy(s_mac, mac_override, 6);
-        esp_err_t err = esp_wifi_set_mac(WIFI_IF_STA, s_mac);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "MAC override failed (%s), keeping factory MAC",
-                     esp_err_to_name(err));
-        } else {
-            ESP_LOGI(TAG, "station MAC overridden to %s", mac_cfg);
-        }
-    } else if (mac_oui && (mac_oui[0] | mac_oui[1] | mac_oui[2])) {
-        uint8_t base[6] = { 0 };
-        if (esp_efuse_mac_get_default(base) == ESP_OK) {
-            s_mac[0] = mac_oui[0];
-            s_mac[1] = mac_oui[1];
-            s_mac[2] = mac_oui[2];
-            s_mac[3] = base[3];
-            s_mac[4] = base[4];
-            s_mac[5] = base[5];
-            esp_err_t err = esp_wifi_set_mac(WIFI_IF_STA, s_mac);
-            if (err != ESP_OK) {
-                ESP_LOGW(TAG, "MAC spoof failed (%s), keeping factory MAC",
-                         esp_err_to_name(err));
-            } else {
-                char ms[18];
-                mp_net_get_mac_str(ms, sizeof(ms));
-                ESP_LOGI(TAG, "station MAC spoofed to %s (OUI %02x:%02x:%02x)",
-                         ms, mac_oui[0], mac_oui[1], mac_oui[2]);
-            }
-        }
-    } else {
-        ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, s_mac));
+    if (!s_if[s_default_if].enabled) {
+        ESP_LOGE(TAG, "default interface '%s' is disabled", selected);
+        return ESP_ERR_INVALID_STATE;
     }
-
-    char hn_cfg[48];
-    mp_cfg_str("net.hostname", hn_cfg, sizeof(hn_cfg));
-    const char *use_hostname = hn_cfg[0] ? hn_cfg : hostname;
-    if (use_hostname && use_hostname[0]) {
-        esp_err_t err = esp_netif_set_hostname(s_sta_netif, use_hostname);
-        if (err == ESP_OK) {
-            ESP_LOGI(TAG, "DHCP hostname set to '%s'", use_hostname);
-        } else {
-            ESP_LOGW(TAG, "failed to set hostname: %s", esp_err_to_name(err));
-        }
+    if (s_service_both &&
+        (!s_if[MP_NET_IF_WIFI].enabled || !s_if[MP_NET_IF_W5500].enabled)) {
+        ESP_LOGE(TAG, "net.scope=both requires both interfaces enabled");
+        return ESP_ERR_INVALID_STATE;
     }
-
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
-
-#ifdef CONFIG_MICROPOT_USE_STATIC_IP
-    apply_static_ip();
+#if CONFIG_MICROPOT_USE_STATIC_IP && CONFIG_MICROPOT_W5500_USE_STATIC_IP
+    if (s_if[MP_NET_IF_WIFI].enabled && s_if[MP_NET_IF_W5500].enabled &&
+        strcmp(CONFIG_MICROPOT_STATIC_IP, CONFIG_MICROPOT_W5500_STATIC_IP) == 0) {
+        ESP_LOGE(TAG, "WiFi and W5500 static IPv4 addresses must differ");
+        return ESP_ERR_INVALID_ARG;
+    }
+#endif
+#ifndef CONFIG_MICROPOT_WIFI_ENABLE
+    if (s_if[MP_NET_IF_WIFI].enabled) {
+        ESP_LOGE(TAG, "WiFi support was not compiled in");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
+#ifndef CONFIG_MICROPOT_W5500_ENABLE
+    if (s_if[MP_NET_IF_W5500].enabled) {
+        ESP_LOGE(TAG, "W5500 support was not compiled in");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
 #endif
 
-    ESP_ERROR_CHECK(esp_wifi_start());
+    s_net_eg = xEventGroupCreate();
+    if (!s_net_eg) {
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, &on_ip, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_ETH_GOT_IP, &on_ip, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_LOST_IP, &on_lost_ip, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_ETH_LOST_IP, &on_lost_ip, NULL, NULL));
 
-    /* A honeypot emulates mains-powered appliances: cameras/routers do not
-     * nap their radios. Modem sleep also adds 100-300 ms of jitter in both
-     * directions (AP-side buffering + wake cycles), which makes interactive
-     * sessions stutter and can trip an attacker's timeouts. */
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    esp_err_t err = ESP_OK;
+    if (s_if[MP_NET_IF_WIFI].enabled) {
+        err = mp_net_wifi_start(mac_oui, hostname);
+    }
+    if (err == ESP_OK && s_if[MP_NET_IF_W5500].enabled) {
+        err = mp_net_w5500_start(mac_oui, hostname);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    ESP_LOGI(TAG, "default=%s scope=%s", mp_net_if_name(s_default_if),
+             s_service_both ? "both" : "default");
     return ESP_OK;
 }
 
 esp_err_t mp_net_wait_connected(uint32_t timeout_ms)
 {
-    EventBits_t bits = xEventGroupWaitBits(s_wifi_eg, WIFI_CONNECTED_BIT,
+    EventBits_t bits = xEventGroupWaitBits(s_net_eg, NET_IP_BIT(s_default_if),
                                            pdFALSE, pdTRUE,
                                            pdMS_TO_TICKS(timeout_ms));
-    return (bits & WIFI_CONNECTED_BIT) ? ESP_OK : ESP_ERR_TIMEOUT;
+    return (bits & NET_IP_BIT(s_default_if)) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
-uint32_t mp_net_get_ip(void)
+mp_net_if_t mp_net_default_if(void) { return s_default_if; }
+
+const char *mp_net_if_name(mp_net_if_t id)
 {
-    return s_ip;
+    if (id == MP_NET_IF_WIFI) return "wifi";
+    if (id == MP_NET_IF_W5500) return "w5500";
+    return "unknown";
 }
 
-esp_netif_t *mp_net_netif(void)
+bool mp_net_if_enabled(mp_net_if_t id)
 {
-    return s_sta_netif;
+    return id >= 0 && id < MP_NET_IF_COUNT && s_if[id].enabled;
 }
+
+bool mp_net_if_connected(mp_net_if_t id)
+{
+    return id >= 0 && id < MP_NET_IF_COUNT && s_if[id].connected;
+}
+
+esp_netif_t *mp_net_if_netif(mp_net_if_t id)
+{
+    return id >= 0 && id < MP_NET_IF_COUNT ? s_if[id].netif : NULL;
+}
+
+uint32_t mp_net_if_ip(mp_net_if_t id)
+{
+    return id >= 0 && id < MP_NET_IF_COUNT ? s_if[id].ip : 0;
+}
+
+uint32_t mp_net_if_gw(mp_net_if_t id)
+{
+    return id >= 0 && id < MP_NET_IF_COUNT ? s_if[id].gw : 0;
+}
+
+void mp_net_if_get_mac(mp_net_if_t id, uint8_t out[6])
+{
+    if (out && id >= 0 && id < MP_NET_IF_COUNT) {
+        memcpy(out, s_if[id].mac, 6);
+    }
+}
+
+bool mp_net_service_both(void) { return s_service_both; }
+
+bool mp_net_ip_is_local(uint32_t ip)
+{
+    if (!ip) return false;
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (s_if[i].connected && s_if[i].ip == ip) return true;
+    }
+    return false;
+}
+
+bool mp_net_ip_is_serviced(uint32_t ip)
+{
+    if (!mp_net_ip_is_local(ip)) return false;
+    return s_service_both || s_if[s_default_if].ip == ip;
+}
+
+esp_netif_t *mp_net_netif_for_ip(uint32_t ip)
+{
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (s_if[i].connected && s_if[i].ip == ip) return s_if[i].netif;
+    }
+    return NULL;
+}
+
+void mp_net_get_mac_for_ip(uint32_t ip, uint8_t out[6])
+{
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (s_if[i].connected && s_if[i].ip == ip) {
+            mp_net_if_get_mac(i, out);
+            return;
+        }
+    }
+    mp_net_get_mac(out);
+}
+
+uint32_t mp_net_get_gw_for_ip(uint32_t ip)
+{
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (s_if[i].connected && s_if[i].ip == ip) return s_if[i].gw;
+    }
+    return mp_net_get_gw();
+}
+
+uint32_t mp_net_get_ip(void) { return s_if[s_default_if].ip; }
+esp_netif_t *mp_net_netif(void) { return s_if[s_default_if].netif; }
+uint32_t mp_net_get_gw(void) { return s_if[s_default_if].gw; }
 
 void mp_net_get_mac(uint8_t out[6])
 {
-    if (out) {
-        memcpy(out, s_mac, 6);
-    }
+    if (out) memcpy(out, s_if[s_default_if].mac, 6);
 }
 
 void mp_net_get_ip_str(char *buf, size_t len)
 {
-    mp_ip4_str(s_ip, buf, len);
+    mp_ip4_str(mp_net_get_ip(), buf, len);
 }
 
 void mp_net_get_gw_str(char *buf, size_t len)
 {
-    mp_ip4_str(s_gw, buf, len);
-}
-
-uint32_t mp_net_get_gw(void)
-{
-    return s_gw;
+    mp_ip4_str(mp_net_get_gw(), buf, len);
 }
 
 void mp_net_get_mac_str(char *buf, size_t len)
 {
+    const uint8_t *m = s_if[s_default_if].mac;
     snprintf(buf, len, "%02x:%02x:%02x:%02x:%02x:%02x",
-             s_mac[0], s_mac[1], s_mac[2], s_mac[3], s_mac[4], s_mac[5]);
+             m[0], m[1], m[2], m[3], m[4], m[5]);
 }

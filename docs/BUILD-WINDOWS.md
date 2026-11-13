@@ -82,7 +82,8 @@ idf.py menuconfig
 
 Set at least:
 
-- WiFi SSID / password
+- Network interface(s); WiFi SSID / password when WiFi is used
+- For W5500: actual SPI/INT/RST GPIOs and DHCP or static IPv4 settings
 - *Structured logging* → collector IPv4 (`Log host`) and port
 - *Device persona* (camera / router / printer / Linux 4.19)
 

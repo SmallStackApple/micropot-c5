@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "esp_log.h"
-#include "esp_wifi.h"
 
 #include "lwip/err.h"
 #include "lwip/netif.h"
@@ -22,8 +21,8 @@ static mp_vif_ip4_feed_fn s_feed;
 
 /* --------------------------------------------------------- ARP responder */
 
-/* 802.11 infrastructure means one MAC: aliases are answered with the
- * station MAC, like IP aliasing on a real host. */
+/* Aliases live only on the selected default interface and answer with that
+ * interface's MAC, like IP aliasing on a real host. */
 #define ARP_JOBS 4
 
 typedef struct {
@@ -40,7 +39,7 @@ static void arp_reply_tx(void *arg)
     arp_job_t *job = arg;
 
     uint8_t mac[6] = { 0 };
-    esp_wifi_get_mac(WIFI_IF_STA, mac);
+    memcpy(mac, s_netif->hwaddr, sizeof(mac));
 
     uint8_t frame[42];
     memset(frame, 0, sizeof(frame));
@@ -104,8 +103,7 @@ int mp_vif_ip4_input_hook(struct pbuf *p, struct netif *inp)
     /* tcpip thread, core locked, p->payload = IPv4 header, fired before the
      * not-for-us drop. The feed (stack419) consumes alias-destined traffic;
      * everything else continues down lwIP's normal path. */
-    (void)inp;
-    if (s_feed && s_feed(p)) {
+    if (s_feed && s_feed(p, inp)) {
         return 1;
     }
     return 0;

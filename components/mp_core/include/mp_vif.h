@@ -25,7 +25,7 @@ extern "C" {
 /** Engine feed for alias-destined IPv4 packets (tcpip thread, core locked;
  *  p->payload is the IPv4 header). Returns true when the packet was
  *  consumed — ownership transfers, exactly like an eaten raw-PCB packet. */
-typedef bool (*mp_vif_ip4_feed_fn)(struct pbuf *p);
+typedef bool (*mp_vif_ip4_feed_fn)(struct pbuf *p, struct netif *inp);
 void mp_vif_set_ip4_feed(mp_vif_ip4_feed_fn fn);
 
 /** Wrap the netif input path with the alias ARP responder. Call once after

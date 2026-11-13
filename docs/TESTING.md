@@ -55,6 +55,29 @@ The build also verifies that the pinned wolfSSL/wolfSSH sources still match
 the patch anchors. Run `idf.py size` after changing buffers, task stacks or
 memory policy and compare the result with [`MEMORY.md`](MEMORY.md).
 
+## W5500 and dual-interface validation
+
+Build at least the WiFi-only and combined WiFi+W5500 configurations. On an
+isolated bench LAN, verify:
+
+1. W5500-only DHCP and static IP, then unplug/reconnect Ethernet and confirm
+   link recovery and a fresh lease when required.
+2. Ping plus Telnet, HTTP, FTP (including PASV retrieval), SSH and collector
+   traffic through W5500. Check the advertised MAC with ARP and a dynamic
+   `ifconfig` command.
+3. `default` scope with each interface selected in turn: the other interface
+   may have an IP but must not accept primary-persona service connections.
+4. `both` scope: run the same service and `nmap -O` checks against both
+   physical IPs. Responses must use the ingress interface and its source MAC.
+5. Virtual and management aliases on the default interface only, including
+   after selecting W5500 as that interface.
+6. Serial `status`, secondary `net.up` events, duplicate static-IP rejection,
+   per-interface MAC overrides and cable/WiFi loss without stale IP state.
+
+The GPIO defaults are examples; record the actual SPI wiring and clock with
+hardware results. Host tests cannot validate W5500 SPI, link recovery, netif
+binding or source-interface selection.
+
 ## Golden event-stream regression
 
 This check needs hardware. Capture equivalent interactions with old and new

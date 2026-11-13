@@ -6,9 +6,12 @@ choices to IPv4 addresses.
 
 ## Multiple virtual devices
 
-One station supports a primary IPv4 address, up to seven persona aliases and
-a dedicated management address. All addresses share one station MAC because
-an 802.11 infrastructure station cannot source arbitrary additional MACs.
+The default interface supports a primary IPv4 address, up to seven persona
+aliases and a dedicated management address. All aliases share the default
+interface MAC. This matches IP aliasing on a real host and also respects the
+single-MAC constraint of an 802.11 infrastructure station. When WiFi and
+W5500 run concurrently, each physical interface has its own primary IP/MAC;
+aliases still belong only to the selected default interface.
 
 `mp_vif` answers ARP for aliases and diverts alias-destined IPv4 traffic into
 the packet engine through esp-lwip's `LWIP_HOOK_IP4_INPUT` before lwIP drops
@@ -27,13 +30,17 @@ warning at boot because the network sees one multi-identity host.
 ## L2 identity: MAC and DHCP hostname
 
 Each brand declares a vendor OUI in `mp_brand_meta_t.mac_oui`. At boot,
-`mp_net_init()` combines that OUI with the unique tail of the chip's factory
-eFuse MAC, keeping boards distinct, and calls `esp_wifi_set_mac()` while the
-interface is disabled. The DHCP hostname comes from `mp_persona_t.hostname`.
+`mp_net_init()` combines that OUI with the unique tail of each interface's
+factory eFuse MAC, keeping boards and physical interfaces distinct. WiFi uses
+`esp_wifi_set_mac()` while disabled; W5500 receives `ETH_CMD_S_MAC_ADDR`
+before the Ethernet driver starts. The DHCP hostname comes from
+`mp_persona_t.hostname`.
 
-`net.mac` overrides the complete address (`aa:bb:cc:dd:ee:ff`) and
-`net.hostname` overrides the DHCP hostname. Both require a reboot. The first
-MAC octet must have bit 0 clear (an even first octet).
+`net.mac` overrides the complete default-interface address
+(`aa:bb:cc:dd:ee:ff`), while `net.wifi_mac` and `net.eth_mac` provide explicit
+per-interface overrides. `net.hostname` overrides the DHCP hostname. All
+require a reboot. The first MAC octet must have bit 0 clear (an even first
+octet), and two concurrently enabled interfaces must not share a MAC.
 
 | Brand | Vendor OUI | Nmap prefix lookup | Hostname |
 |---|---|---|---|

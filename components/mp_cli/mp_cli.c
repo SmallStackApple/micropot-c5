@@ -17,6 +17,7 @@
 
 #include "mp_cfg.h"
 #include "mp_log.h"
+#include "mp_net.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
@@ -172,6 +173,18 @@ static int cmd_status(int argc, char **argv)
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     printf("sessions  %lu active\n", (unsigned long)mp_xport_active());
+    printf("network   default=%s scope=%s\n", mp_net_if_name(mp_net_default_if()),
+           mp_net_service_both() ? "both" : "default");
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (!mp_net_if_enabled(i)) {
+            continue;
+        }
+        char ip[16], gw[16];
+        mp_ip4_str(mp_net_if_ip(i), ip, sizeof(ip));
+        mp_ip4_str(mp_net_if_gw(i), gw, sizeof(gw));
+        printf("  %-7s ip=%s gw=%s %s\n", mp_net_if_name(i), ip, gw,
+               mp_net_if_connected(i) ? "connected" : "waiting");
+    }
     printf("vdevs:\n");
     for (size_t i = 0; i < mp_vdev_count(); i++) {
         const mp_vdev_t *v = mp_vdev_at(i);

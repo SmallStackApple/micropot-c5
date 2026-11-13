@@ -92,7 +92,11 @@ int sh_cmd_ls(sh_t *sh, int argc, char **argv)
     }
 
     const mpfs_node_t *kids[64];
-    size_t n = mpfs_children(sh->cfg->fs, sh->cfg->fs_n, path, kids, 64);
+    const size_t max_kids = sizeof(kids) / sizeof(kids[0]);
+    size_t n = mpfs_children(sh->cfg->fs, sh->cfg->fs_n, path, kids, max_kids);
+    if (n > max_kids) {
+        n = max_kids; /* mpfs_children() returns the total match count. */
+    }
     if (long_fmt) {
         if (show_all) {
             sh_out(sh, "total 8\r\n");

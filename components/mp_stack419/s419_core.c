@@ -21,6 +21,8 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_net_stack.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 
@@ -192,10 +194,19 @@ void s419_output(const uint8_t *pkt, size_t len, uint32_t dst_nbo)
         return;
     }
     pbuf_take(p, pkt, (u16_t)len);
-    ip_addr_t dst;
+    ip_addr_t dst, src;
     ip_addr_t *dstp = &dst; /* avoid &local inside lwIP's boolean macros */
     ip_addr_set_ip4_u32(dstp, dst_nbo);
-    err_t err = raw_sendto(s_pcb_tx, p, dstp); /* HDRINCL: sent verbatim */
+    uint32_t src_nbo = s419_rd32(pkt + 12);
+    ip_addr_t *srcp = &src;
+    ip_addr_set_ip4_u32(srcp, src_nbo);
+    esp_netif_t *owner = mp_net_netif_for_ip(PP_HTONL(src_nbo));
+    if (!owner) {
+        owner = mp_net_netif(); /* aliases always egress the default netif */
+    }
+    struct netif *netif = owner ? esp_netif_get_netif_impl(owner) : NULL;
+    err_t err = netif ? raw_sendto_if_src(s_pcb_tx, p, dstp, netif, &src)
+                      : ERR_RTE; /* HDRINCL: sent verbatim via its owner */
     if (err != ERR_OK) {
         /* Under a flood this fires on every packet (ERR_MEM when the lwIP
          * pools are drained); logging each one over UART makes the overload
@@ -377,7 +388,6 @@ static const s419_udp_listener_t *s419_udp_listener_find(uint32_t vaddr,
                                                          uint16_t port)
 {
     const s419_udp_listener_t *wild = NULL;
-    uint32_t primary = mp_net_get_ip();
     for (size_t i = 0; i < s_n_udp_listeners; i++) {
         if (s_udp_listeners[i].port != port) {
             continue;
@@ -385,7 +395,7 @@ static const s419_udp_listener_t *s419_udp_listener_find(uint32_t vaddr,
         if (s_udp_listeners[i].vaddr == vaddr) {
             return &s_udp_listeners[i];
         }
-        if (s_udp_listeners[i].vaddr == 0 && vaddr == primary) {
+        if (s_udp_listeners[i].vaddr == 0 && mp_net_ip_is_serviced(vaddr)) {
             wild = &s_udp_listeners[i];
         }
     }
@@ -419,7 +429,6 @@ esp_err_t s419_udp_listen(uint32_t vaddr, uint16_t port,
 const s419_listener_t *s419_listener_find(uint32_t vaddr, uint16_t port)
 {
     const s419_listener_t *wild = NULL;
-    uint32_t primary = mp_net_get_ip();
     for (size_t i = 0; i < s_n_listeners; i++) {
         if (s_listeners[i].port != port) {
             continue;
@@ -427,7 +436,7 @@ const s419_listener_t *s419_listener_find(uint32_t vaddr, uint16_t port)
         if (s_listeners[i].vaddr == vaddr) {
             return &s_listeners[i];
         }
-        if (s_listeners[i].vaddr == 0 && vaddr == primary) {
+        if (s_listeners[i].vaddr == 0 && mp_net_ip_is_serviced(vaddr)) {
             wild = &s_listeners[i];
         }
     }
@@ -466,8 +475,7 @@ esp_err_t s419_listener_add(uint32_t vaddr, uint16_t port, const char *name,
 
 static bool for_us(uint32_t dst_nbo)
 {
-    uint32_t ip = s419_our_ip();
-    if (ip != 0 && dst_nbo == ip) {
+    if (mp_net_ip_is_serviced(PP_HTONL(dst_nbo))) {
         return true;
     }
     /* alias vdevs: reached through the mp_vif ip4 hook for inbound, but
@@ -516,7 +524,8 @@ static u8_t on_tcp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     }
 
     const s419_listener_t *lst = s419_listener_find(PP_HTONL(ip_dst), lport);
-    if (!lst && lport >= S419_EPHEMERAL_MIN && ip_dst == s419_our_ip()) {
+    if (!lst && lport >= S419_EPHEMERAL_MIN &&
+        mp_net_ip_is_serviced(PP_HTONL(ip_dst))) {
         s_dbg_guard_count++;
         s_dbg_guard_port = lport;
         return 0; /* lwIP's own outbound flows (log collector) exist only
@@ -547,7 +556,7 @@ static u8_t on_tcp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     }
 
     if (!(flags & S419_RST)) {
-        if (ip_dst == s419_our_ip() && is_passthrough(lport)) {
+        if (mp_net_ip_is_serviced(PP_HTONL(ip_dst)) && is_passthrough(lport)) {
             return 0; /* lwIP-socket service owns this port on the primary */
         }
         s_dbg_rst_vaddr = PP_HTONL(ip_dst);
@@ -665,7 +674,7 @@ static void s419_tick(void *arg)
  * glue: lwIP would drop them as not-for-us before its raw PCBs ever run.
  * Same ownership contract as the raw callbacks — returning true means the
  * pbuf was consumed (freed) here. */
-bool s419_feed_ip4(struct pbuf *p)
+bool s419_feed_ip4(struct pbuf *p, struct netif *inp)
 {
     const uint8_t *ip = (const uint8_t *)p->payload;
     if (p->tot_len < S419_IP_HLEN || (ip[0] >> 4) != 4) {
@@ -678,11 +687,15 @@ bool s419_feed_ip4(struct pbuf *p)
      * for the collided address — including replies to lwIP's OWN outbound
      * flows (log collector) and lwIP-hosted services — would be eaten here
      * and dropped, silently strangling the primary. */
-    if (ip_dst == s419_our_ip()) {
-        return false; /* primary: lwIP's normal path (raw PCBs see it too) */
+    if (mp_net_ip_is_local(PP_HTONL(ip_dst))) {
+        return false; /* physical primaries: normal raw-PCB path */
     }
     if (!mp_vdev_by_vaddr(PP_HTONL(ip_dst))) {
         return false; /* not an alias: lwIP's normal path handles it */
+    }
+    struct netif *default_netif = esp_netif_get_netif_impl(mp_net_netif());
+    if (inp != default_netif) {
+        return false; /* aliases exist only on the selected default netif */
     }
     s_last_rx_ms = s419_now_ms();
     uint8_t eaten = 0;

@@ -17,6 +17,10 @@ extern "C" {
  */
 esp_err_t mp_registry_register(const mp_service_ops_t *ops, mp_bind_t bind);
 
+/** Restrict primary-address listeners to this lwIP interface name. Pass NULL
+ *  to expose the primary persona on every enabled physical interface. */
+void mp_registry_set_primary_if(const char *if_name);
+
 /** Backend a service instance should listen through: the persona's wire
  *  profile backend, or NULL for the active default. */
 const mp_xport_backend_t *mp_service_xport(const mp_service_t *svc);

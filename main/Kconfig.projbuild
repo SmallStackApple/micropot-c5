@@ -1,32 +1,125 @@
 menu "MicroPot-C5 honeypot"
 
     menu "Network"
+        config MICROPOT_WIFI_ENABLE
+            bool "Compile and enable WiFi station support"
+            default y
+
+        config MICROPOT_W5500_ENABLE
+            bool "Compile and enable W5500 SPI Ethernet support"
+            default n
+
+        choice MICROPOT_DEFAULT_NETIF
+            prompt "Default network interface"
+            default MICROPOT_DEFAULT_WIFI
+            help
+                Selects the default route, the interface reported by the
+                legacy mp_net getters, and the interface carrying virtual
+                IP aliases. Runtime net.default can override this after reboot.
+
+            config MICROPOT_DEFAULT_WIFI
+                bool "WiFi station"
+            config MICROPOT_DEFAULT_W5500
+                bool "W5500 Ethernet"
+        endchoice
+
+        config MICROPOT_SERVICES_BOTH
+            bool "Expose the primary persona on both physical interfaces"
+            default n
+            help
+                Disabled: listeners are bound to the default interface only.
+                Enabled: both physical primary IPs expose the same persona.
+                Virtual and management aliases always remain on the default
+                interface. Runtime net.scope can override this after reboot.
+
         config MICROPOT_WIFI_SSID
             string "WiFi SSID (isolated lab network)"
+            depends on MICROPOT_WIFI_ENABLE
             default "micropot-lab"
 
         config MICROPOT_WIFI_PASSWORD
             string "WiFi password"
+            depends on MICROPOT_WIFI_ENABLE
             default "micropot123"
 
         config MICROPOT_USE_STATIC_IP
-            bool "Use a static IPv4 address"
+            bool "Use a static WiFi IPv4 address"
             default n
 
         config MICROPOT_STATIC_IP
-            string "Static IPv4 address"
+            string "WiFi static IPv4 address"
             depends on MICROPOT_USE_STATIC_IP
             default "192.168.1.100"
 
         config MICROPOT_STATIC_NETMASK
-            string "Static netmask"
+            string "WiFi static netmask"
             depends on MICROPOT_USE_STATIC_IP
             default "255.255.255.0"
 
         config MICROPOT_STATIC_GW
-            string "Static gateway"
+            string "WiFi static gateway"
             depends on MICROPOT_USE_STATIC_IP
             default "192.168.1.1"
+
+        menu "W5500 SPI Ethernet"
+            depends on MICROPOT_W5500_ENABLE
+
+            config MICROPOT_W5500_SPI_HOST
+                int "SPI host id (1 = SPI2 on ESP32-C5)"
+                range 1 2
+                default 1
+
+            config MICROPOT_W5500_SPI_CLOCK_MHZ
+                int "SPI clock (MHz)"
+                range 1 40
+                default 20
+
+            config MICROPOT_W5500_SCLK_GPIO
+                int "SCLK GPIO (example wiring only)"
+                range 0 28
+                default 6
+            config MICROPOT_W5500_MISO_GPIO
+                int "MISO GPIO (example wiring only)"
+                range 0 28
+                default 5
+            config MICROPOT_W5500_MOSI_GPIO
+                int "MOSI GPIO (example wiring only)"
+                range 0 28
+                default 7
+            config MICROPOT_W5500_CS_GPIO
+                int "CS GPIO (example wiring only)"
+                range 0 28
+                default 4
+            config MICROPOT_W5500_INT_GPIO
+                int "INT GPIO (-1 = polling)"
+                range -1 28
+                default 3
+            config MICROPOT_W5500_RST_GPIO
+                int "RST GPIO (-1 = not connected)"
+                range -1 28
+                default 2
+            config MICROPOT_W5500_POLL_MS
+                int "Link/interrupt polling period when INT is unused (ms)"
+                depends on MICROPOT_W5500_INT_GPIO = -1
+                range 10 10000
+                default 100
+
+            config MICROPOT_W5500_USE_STATIC_IP
+                bool "Use a static W5500 IPv4 address"
+                default n
+            config MICROPOT_W5500_STATIC_IP
+                string "W5500 static IPv4 address"
+                depends on MICROPOT_W5500_USE_STATIC_IP
+                default "192.168.1.101"
+            config MICROPOT_W5500_STATIC_NETMASK
+                string "W5500 static netmask"
+                depends on MICROPOT_W5500_USE_STATIC_IP
+                default "255.255.255.0"
+            config MICROPOT_W5500_STATIC_GW
+                string "W5500 static gateway"
+                depends on MICROPOT_W5500_USE_STATIC_IP
+                default "192.168.1.1"
+        endmenu
 
         config MICROPOT_LINK_PROBES
             bool "Link-liveness probes (DEBUG: emits periodic ARP/ping)"

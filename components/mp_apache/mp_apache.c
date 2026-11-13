@@ -440,6 +440,7 @@ static esp_err_t httpd_start(mp_service_t *svc)
     mp_listener_cfg_t cfg = {
         .vaddr = svc->bind.vaddr,
         .port = svc->bind.port,
+        .if_name = svc->bind.if_name,
         .name = "httpd",
         .persona = svc->persona ? svc->persona->id : NULL,
         .handler = httpd_conn,

@@ -218,6 +218,17 @@ static esp_err_t sock_listen(const mp_listener_cfg_t *cfg)
     int reuse = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
+    if (cfg->if_name && cfg->if_name[0]) {
+        struct ifreq iface = { 0 };
+        strlcpy(iface.ifr_name, cfg->if_name, sizeof(iface.ifr_name));
+        if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, &iface, sizeof(iface)) != 0) {
+            ESP_LOGE(TAG, "%s: bind device '%s' failed errno=%d",
+                     cfg->name, cfg->if_name, errno);
+            close(sock);
+            return ESP_FAIL;
+        }
+    }
+
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;

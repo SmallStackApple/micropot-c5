@@ -56,7 +56,7 @@ Two invariants keep the system extensible:
 | `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
 | `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, UDP/TCP transport, NVS boot counter |
 | `components/mp_perf` | serial health line and structured runtime resource events |
-| `components/mp_net` | WiFi STA (+ reconnect backoff), optional static IP, MAC/hostname spoofing |
+| `components/mp_net` | WiFi STA and/or W5500 Ethernet, per-interface state, default-route/scope selection, static IP, MAC/hostname spoofing |
 | `components/mp_linekit` | line reader (echo/backspace/IAC), send helpers, canned-command lookup |
 | `components/mp_linuxfs` | fake filesystem primitives (static tree, lookup, path normalisation) |
 | `components/mp_linuxsh` | bash-flavoured shell: real cwd, fs commands, live ifconfig/ip/route, wget/curl URL harvest |
@@ -83,6 +83,12 @@ current exception: it uses `esp_http_server` and is primary-IP-only. Two
   the logger's own collector traffic.
 - **`s419`**: the Linux-4.19 wire engine. Used by the `linux-419` persona so
   that nmap `-O` sees a genuine 4.19 fingerprint.
+
+With two physical interfaces, `default` scope binds socket listeners and HTTP
+to the selected lwIP netif. `both` scope lets stack419 recognize both physical
+primary IPs and uses `raw_sendto_if_src()` so replies egress the netif owning
+the packet's source address. Aliases are intentionally not physical endpoints:
+they remain on the default netif and use its MAC for ARP and packet output.
 
 Every backend draws from one global session budget
 (`CONFIG_MICROPOT_MAX_SESSIONS`), so a flood cannot exhaust heap regardless
@@ -114,8 +120,9 @@ persona. Event names and operational fields are listed in
 2. Register brands and wire profiles; resolve the runtime/Kconfig primary
    persona and load the virtual-device table.
 3. Resolve the primary brand, then call `mp_net_init()` to apply its OUI and
-   persona hostname and bring up WiFi before any socket exists.
-4. Install `mp_vif` alias input handling and initialise `mp_log` (boot
+   persona hostname and bring up WiFi and/or W5500 before any socket exists.
+   Bind primary listeners to the default interface unless scope is `both`.
+4. Install `mp_vif` alias input handling on the default netif and initialise `mp_log` (boot
    counter, queue and logger task).
 5. Initialise every referenced wire profile, select the primary transport
    backend and register service-port configuration and service operations.

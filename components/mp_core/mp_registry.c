@@ -28,6 +28,16 @@ static mp_service_t  s_instances[MP_MAX_INSTANCES];
 static size_t        s_n_instances;
 static const mp_brand_t *s_inited_brands[MP_MAX_INSTANCES];
 static size_t        s_n_inited_brands;
+static char          s_primary_if[6]; /* lwIP names are at most 5 + NUL */
+
+void mp_registry_set_primary_if(const char *if_name)
+{
+    if (if_name) {
+        strlcpy(s_primary_if, if_name, sizeof(s_primary_if));
+    } else {
+        s_primary_if[0] = '\0';
+    }
+}
 
 esp_err_t mp_registry_register(const mp_service_ops_t *ops, mp_bind_t bind)
 {
@@ -106,6 +116,7 @@ static void start_instance(const mp_vdev_t *vdev, const mp_persona_t *persona,
     svc->brand = brand;
     svc->bind.vaddr = vdev->vaddr;
     svc->bind.port = cat->port;
+    svc->bind.if_name = vdev->vaddr == 0 && s_primary_if[0] ? s_primary_if : NULL;
 
     esp_err_t err = svc->ops->start(svc);
     if (err != ESP_OK) {

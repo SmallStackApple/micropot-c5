@@ -12,7 +12,8 @@ aliases, while streaming structured JSON events to a PC collector.
 
 - HIKVISION camera, TP-LINK router, HP printer and generic Linux 4.19 personas
 - Telnet, HTTP, FTP, banner-only SSH and real SSH-2.0 services
-- Up to eight virtual IPv4 devices on one station MAC
+- WiFi station, W5500 SPI Ethernet, or both interfaces concurrently
+- Up to eight virtual IPv4 devices on the default interface MAC
 - Independent persona and TCP/IP wire-profile selection per virtual device
 - Runtime configuration through NVS, a signed control channel or serial CLI
 - UDP/TCP JSONL event collection and a multi-device management web UI
@@ -49,7 +50,7 @@ aliases, while streaming structured JSON events to a PC collector.
                                |                         |
                                +------------+------------+
                                             |
-                                      ESP32-C5 WiFi
+                                      ESP32-C5 WiFi / W5500
 
  services --> mp_log event bus --UDP/TCP--> tools/log_collector.py
 ```
@@ -84,13 +85,41 @@ idf.py menuconfig
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-Set at least the WiFi credentials, collector address and primary persona under
+Set at least the network interface, WiFi credentials when used, collector address and primary persona under
 *MicroPot-C5 honeypot*. On Windows, replace the serial device with the board's
 COM port, for example `idf.py -p COM5 flash monitor`.
 
 `idf.py build` downloads the pinned wolfSSL/wolfSSH components and applies the
 registry patches through `tools/patch_wolfssl.cmake`. If
 `managed_components/` is deleted, run `idf.py reconfigure`.
+
+## Network interfaces and W5500
+
+The default build remains WiFi-only. Under *MicroPot-C5 honeypot → Network*:
+
+- Enable **W5500 SPI Ethernet support** and select the **default interface**.
+- For W5500-only operation, disable WiFi support. For concurrent operation,
+  compile both interfaces and optionally enable **Expose the primary persona
+  on both physical interfaces**.
+- WiFi and W5500 have independent DHCP/static-IP settings. Two physical
+  interfaces must never have the same IP or MAC address.
+- Virtual-device and management aliases stay on the default interface.
+
+W5500 pins are Kconfig values, not board assumptions. The initial values are
+only example wiring for ESP32-C5: SPI host `1` (`SPI2_HOST`), SCLK `6`, MISO
+`5`, MOSI `7`, CS `4`, INT `3`, RST `2`, at 20 MHz. Change them to match the
+actual board. Set INT or RST to `-1` when unconnected; INT `-1` enables
+polling. Use 3.3 V logic and a common ground, and follow the module's own power
+requirements.
+
+Runtime keys `net.wifi_on`, `net.eth_on`, `net.default` (`wifi`/`w5500`) and
+`net.scope` (`default`/`both`) take effect after reboot and can only enable
+support compiled into the firmware. `net.wifi_mac` and `net.eth_mac` override
+individual MACs; legacy `net.mac` applies to the default interface only.
+See [`docs/OPERATIONS.md`](docs/OPERATIONS.md#network-interfaces).
+
+The W5500 driver is the pinned official `espressif/w5500` component (2.0.0),
+required by ESP-IDF 6.1 rather than built into `esp_eth` itself.
 
 ## Quick start
 

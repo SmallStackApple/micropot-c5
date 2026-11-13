@@ -12,6 +12,7 @@
 #include "mp_linuxsh_internal.h"
 #include "mp_log.h"
 #include "mp_net.h"
+#include "mp_util.h"
 
 static void net_ip_octets(const mp_session_t *sess, unsigned o[4])
 {
@@ -27,7 +28,7 @@ int sh_cmd_ifconfig(sh_t *sh, int argc, char **argv)
     unsigned o[4];
     net_ip_octets(sh->sess, o);
     uint8_t mac[6];
-    mp_net_get_mac(mac);
+    mp_net_get_mac_for_ip(sh->sess->dst_ip, mac);
     return sh_outf(sh,
         "eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\r\n"
         "        inet %u.%u.%u.%u  netmask 255.255.255.0  broadcast %u.%u.%u.255\r\n"
@@ -45,7 +46,7 @@ int sh_cmd_ip(sh_t *sh, int argc, char **argv)
     unsigned o[4];
     net_ip_octets(sh->sess, o);
     uint8_t mac[6];
-    mp_net_get_mac(mac);
+    mp_net_get_mac_for_ip(sh->sess->dst_ip, mac);
 
     if (argc < 2) {
         return sh_out(sh, "Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\r\n");
@@ -74,7 +75,7 @@ int sh_cmd_ip(sh_t *sh, int argc, char **argv)
     }
     if (strcmp(argv[1], "route") == 0 || strcmp(argv[1], "r") == 0) {
         char gw[16] = "0.0.0.0";
-        mp_net_get_gw_str(gw, sizeof(gw));
+        mp_ip4_str(mp_net_get_gw_for_ip(sh->sess->dst_ip), gw, sizeof(gw));
         return sh_outf(sh,
             "default via %s dev eth0 proto static metric 100\r\n"
             "%u.%u.%u.0/24 dev eth0 proto kernel scope link src %u.%u.%u.%u metric 100\r\n",
@@ -89,7 +90,7 @@ int sh_cmd_route(sh_t *sh, int argc, char **argv)
     unsigned o[4];
     net_ip_octets(sh->sess, o);
     char gw[16] = "0.0.0.0";
-    mp_net_get_gw_str(gw, sizeof(gw));
+    mp_ip4_str(mp_net_get_gw_for_ip(sh->sess->dst_ip), gw, sizeof(gw));
     return sh_outf(sh,
         "Kernel IP routing table\r\n"
         "Destination     Gateway         Genmask         Flags Metric Ref    Use Iface\r\n"

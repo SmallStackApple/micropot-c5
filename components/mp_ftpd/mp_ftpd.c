@@ -122,8 +122,23 @@ static void cmd_pasv(ftp_t *f)
 
 static void cmd_list(ftp_t *f, const char *arg, bool names_only)
 {
+    /* Clients commonly send options such as "LIST -a /". Skip leading
+     * option words and treat the remaining text as the path. */
+    const char *target = arg && *arg ? arg : ".";
+    while (*target == '-') {
+        const char *sep = strchr(target, ' ');
+        if (!sep) {
+            target = ".";
+            break;
+        }
+        while (*sep == ' ') {
+            sep++;
+        }
+        target = *sep ? sep : ".";
+    }
+
     char path[128];
-    if (!resolve(f, arg && *arg ? arg : ".", path, sizeof(path))) {
+    if (!resolve(f, target, path, sizeof(path))) {
         return;
     }
     const mpfs_node_t *node = mpfs_lookup(f->b->fs, f->b->fs_n, path);
@@ -149,7 +164,11 @@ static void cmd_list(ftp_t *f, const char *arg, bool names_only)
         }
     } else {
         const mpfs_node_t *kids[32];
-        size_t n = mpfs_children(f->b->fs, f->b->fs_n, path, kids, 32);
+        const size_t max_kids = sizeof(kids) / sizeof(kids[0]);
+        size_t n = mpfs_children(f->b->fs, f->b->fs_n, path, kids, max_kids);
+        if (n > max_kids) {
+            n = max_kids; /* mpfs_children() returns the total match count. */
+        }
         for (size_t i = 0; i < n; i++) {
             if (names_only) {
                 mp_conn_send(data, mpfs_basename(kids[i]->path),
@@ -405,7 +424,8 @@ static esp_err_t ftpd_start(mp_service_t *svc)
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    esp_err_t err = mp_ftpd_pasv_pool_start(mp_service_xport(svc));
+    esp_err_t err = mp_ftpd_pasv_pool_start(mp_service_xport(svc),
+                                             svc->bind.if_name);
     if (err != ESP_OK) {
         return err;
     }
@@ -413,6 +433,7 @@ static esp_err_t ftpd_start(mp_service_t *svc)
     mp_listener_cfg_t cfg = {
         .vaddr = svc->bind.vaddr,
         .port = svc->bind.port,
+        .if_name = svc->bind.if_name,
         .name = "ftpd",
         .persona = svc->persona ? svc->persona->id : NULL,
         .handler = ftpd_conn,

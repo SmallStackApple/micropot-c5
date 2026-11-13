@@ -280,7 +280,12 @@ void app_main(void)
     /* The network stack (esp_netif/lwIP) must be up before anything creates a
      * socket, which is why mp_net_init() precedes mp_log_init(). */
     ESP_ERROR_CHECK(mp_net_init(brand->meta->mac_oui, persona->hostname));
-    /* Alias ARP responder on the wrapped netif input path. */
+    char primary_if[6] = { 0 };
+    if (!mp_net_service_both()) {
+        ESP_ERROR_CHECK(esp_netif_get_netif_impl_name(mp_net_netif(), primary_if));
+    }
+    mp_registry_set_primary_if(primary_if[0] ? primary_if : NULL);
+    /* Alias ARP responder on the default netif input path. */
     ESP_ERROR_CHECK(mp_vif_install(esp_netif_get_netif_impl(mp_net_netif())));
 
     ESP_ERROR_CHECK(mp_log_init());
@@ -329,7 +334,46 @@ void app_main(void)
             mp_evt_send(&e);
         }
     } else {
-        ESP_LOGW(TAG, "no IP obtained within timeout, starting services anyway");
+        ESP_LOGW(TAG, "no IP obtained on the default interface within timeout, "
+                  "starting services anyway");
+    }
+
+    /* Keep the historical net.up event for the default interface and emit
+     * one additional event per secondary physical interface. */
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        if (i == mp_net_default_if() || !mp_net_if_connected(i)) {
+            continue;
+        }
+        char ip2[16], gw2[16], mac2[18];
+        mp_ip4_str(mp_net_if_ip(i), ip2, sizeof(ip2));
+        mp_ip4_str(mp_net_if_gw(i), gw2, sizeof(gw2));
+        uint8_t mac_bytes[6];
+        mp_net_if_get_mac(i, mac_bytes);
+        snprintf(mac2, sizeof(mac2), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 mac_bytes[0], mac_bytes[1], mac_bytes[2],
+                 mac_bytes[3], mac_bytes[4], mac_bytes[5]);
+        ESP_LOGI(TAG, "%s online at %s (gw %s, mac %s)",
+                 mp_net_if_name(i), ip2, gw2, mac2);
+        mp_evt_t e;
+        mp_evt_begin(&e, NULL, "system", "net.up");
+        mp_evt_str(&e, "if", mp_net_if_name(i));
+        mp_evt_str(&e, "ip", ip2);
+        mp_evt_str(&e, "gw", gw2);
+        mp_evt_str(&e, "mac", mac2);
+        mp_evt_bool(&e, "default", false);
+        mp_evt_send(&e);
+    }
+    for (int i = 0; i < MP_NET_IF_COUNT; i++) {
+        uint32_t physical = mp_net_if_ip(i);
+        if (physical && mp_vdev_by_vaddr(physical)) {
+            ESP_LOGW(TAG, "%s IP collides with a vdev alias — alias shadowed",
+                     mp_net_if_name(i));
+            mp_evt_t e;
+            mp_evt_begin(&e, NULL, "system", "config_warn");
+            mp_evt_str(&e, "msg", "physical IP collides with vdev alias");
+            mp_evt_str(&e, "if", mp_net_if_name(i));
+            mp_evt_send(&e);
+        }
     }
 
     err = mp_registry_start_all();
