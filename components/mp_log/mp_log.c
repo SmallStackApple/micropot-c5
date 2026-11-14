@@ -24,6 +24,7 @@
 #include "esp_timer.h"
 #include "mp_cfg.h"
 #include "mp_log.h"
+#include "mp_console_io.h"
 #include "mp_util.h"
 
 static const char *TAG = "mp_log";
@@ -365,10 +366,7 @@ static void ship(const mp_evt_t *m, uint32_t seq, char *line, size_t line_cap)
         ring_write(line);
     }
     if (mp_cfg_bool("log.console", MP_CFG_DEFAULT_CONSOLE)) {
-        /* Blocking UART write: fine while developing, but under an event
-         * flood it keeps this task (and thus the idle task) busy — see the
-         * Kconfig help. The collector is the authoritative sink. */
-        fputs(line, stdout); /* line already carries its newline */
+        mp_console_io_write(line, (size_t)n);
     }
 }
 

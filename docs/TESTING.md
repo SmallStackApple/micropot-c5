@@ -9,7 +9,11 @@ concurrent on-device memory use.
 The host suite compiles pure component sources directly with ESP/lwIP stubs.
 It currently covers configuration and strict parsing, persona presets and
 fingerprint overrides, credential hashing, event building, HTTP form parsing,
-line editing (including echo/IAC) and stack419 packet helpers.
+line editing (including echo/IAC), stack419 packet helpers, the bounded
+serial log queue and serial prompt rendering/editing. The serial editor
+test includes the production editor with simulated input, time and terminal
+output; it checks 20/40/80-column wrapping, asynchronous logs, cursor edits,
+CRLF, history drafts, overlong lines, hints and plain mode.
 
 ```sh
 make -C test/host
@@ -37,6 +41,25 @@ docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host 
 
 WSL2 remains an alternative; see
 [`BUILD-WINDOWS.md`](BUILD-WINDOWS.md#6-host-unit-tests-docker-or-wsl2) for setup.
+
+The two serial console tests can also run independently:
+
+```sh
+make -C test/host test_console_buffer test_console_editor
+./test/host/test_console_buffer
+./test/host/test_console_editor
+```
+
+On native Windows, use a Visual Studio x64 Native Tools command prompt and
+LLVM's host Clang (the Espressif Clang build targets embedded CPUs). From
+the repository root, with `build` present:
+
+```bat
+clang -std=c11 -Itest/host/stubs -Icomponents/mp_console_io/include test/host/test_console_buffer.c components/mp_console_io/mp_console_buffer.c -o build/test_console_buffer.exe
+clang -std=c11 -Wno-deprecated-declarations -Itest/host/console_stubs/windows -Itest/host/console_stubs -Itest/host/stubs -Icomponents/mp_console_io/include test/host/test_console_editor.c components/mp_console_io/mp_console_buffer.c -o build/test_console_editor.exe
+build\test_console_buffer.exe
+build\test_console_editor.exe
+```
 
 ## Python tools
 
@@ -71,6 +94,29 @@ CMake cache:
 docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 idf.py -B build-docker build
 docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 idf.py -B build-docker size
 ```
+
+## Serial console hardware validation
+
+Use IDF Monitor, PuTTY and a VS Code serial terminal on the device:
+
+1. Verify startup logs precede the prompt, ANSI auto detection and forced
+   `terminal ansi`/`terminal plain` modes.
+2. At 20, 40 and 80 columns, type across an exact wrap boundary. Move the
+   cursor into the middle, inject logs and confirm the input and insertion
+   position survive. Resize and press Ctrl-L before repeating.
+3. Enable `log.console`, generate event load and check local overflow notices
+   without corrupting edits or changing collector delivery. Verify
+   `quiet on`/`quiet off` affect local display only.
+4. Test Tab candidates, Up/Down draft restoration, Ctrl-C, Home/End/Delete,
+   long pastes and independent CR, LF and CRLF submission settings. Confirm
+   overlong input never executes a truncated command.
+5. In plain mode, confirm logs are deferred until Enter/Ctrl-C and the
+   terminal receives no ANSI redraw sequences. Check secret-valued `set`
+   commands are absent from history.
+
+Host tests do not validate terminal compatibility, UART/USB timing, task
+stack headroom or on-device behaviour under sustained logging. Record
+these hardware results separately.
 
 ## W5500 and dual-interface validation
 

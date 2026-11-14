@@ -279,12 +279,13 @@ menu "MicroPot-C5 honeypot"
             bool "Echo every event to the serial console"
             default n
             help
-                Print each JSON event to the console in addition to shipping
-                it to the collector. Handy while developing, but the console
-                UART write is blocking: a flood of events keeps the logger
-                task busy and starves the idle task (task watchdog). Leave
-                this off for any build that must survive load testing; the
-                collector still receives every event.
+                Queue each JSON event for local display in addition to
+                shipping it to the collector. The console task serializes
+                logs with prompt editing. When its bounded queue fills,
+                local fragments are dropped and counted without blocking
+                the event logger. Collector delivery is independent of
+                local console drops. Normal diagnostic logs are unaffected
+                by this option.
     endmenu
 
 endmenu

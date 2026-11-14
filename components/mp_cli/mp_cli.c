@@ -5,8 +5,14 @@
  * with src="serial".
  */
 #include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "sdkconfig.h"
 
 #include "esp_app_desc.h"
 #include "esp_console.h"
@@ -14,6 +20,19 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_stdio.h"
+#if CONFIG_ESP_CONSOLE_UART
+#include "driver/uart_vfs.h"
+#elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+#include "driver/usb_serial_jtag_vfs.h"
+#elif CONFIG_ESP_CONSOLE_USB_CDC
+#include "esp_vfs_cdcacm.h"
+#endif
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "mp_console_io.h"
+#include "mp_linenoise.h"
 
 #include "mp_cfg.h"
 #include "mp_log.h"
@@ -24,28 +43,21 @@
 #include "mp_vdev.h"
 #include "mp_xport.h"
 
-static const char *TAG = "mp_cli";
 
-static const char *const s_commands =
-    "  get <key>            print the effective value\n"
-    "  set <key> <value>    override (validated, persisted, audited)\n"
-    "  unset <key>          back to the registered default\n"
-    "  list                 all keys (secrets redacted, *=overridden)\n"
-    "  schema [prefix]      typed metadata, defaults and constraints\n"
-    "  personas             effective persona presets, services and profiles\n"
-    "  preset <id> <name>   recommended|minimal|full (after reboot)\n"
-    "  reset                factory-reset all overrides (ask twice)\n"
-    "  status               device snapshot\n"
-    "  logstats             log pipeline counters\n"
-    "  listeners            dump s419 listener tables\n"
-    "  logtest              emit a test event\n"
-    "  reboot               restart\n";
+static int cmd_help(int argc, char **argv);
+static atomic_bool s_started;
+static const char *s_terminal_mode = "auto";
 
-static int cmd_help(int argc, char **argv)
+static int config_result(int result)
 {
-    (void)argc; (void)argv;
-    printf("%s", s_commands);
-    return 0;
+    if (!result) return 0;
+    const char *message = result == -1 ? "unknown key" :
+                          result == -2 ? "validation failed" :
+                          result == -3 ? "storage unavailable" :
+                          result == -4 ? "storage write failed" :
+                                         "configuration failed";
+    printf("error: %s\n", message);
+    return 1;
 }
 
 static const mp_cfg_key_t *find_key(const char *k)
@@ -97,14 +109,7 @@ static int cmd_set(int argc, char **argv)
         return 1;
     }
     int r = mp_cfg_set(argv[1], &v, "serial");
-    if (r == -2) {
-        printf("validation failed\n");
-        return 1;
-    }
-    if (r != 0) {
-        printf("set failed (%d)\n", r);
-        return 1;
-    }
+    if (config_result(r)) return 1;
     printf("%s\n", def->needs_reboot ? "ok (applies after reboot)" : "ok");
     return 0;
 }
@@ -115,19 +120,28 @@ static int cmd_unset(int argc, char **argv)
         printf("usage: unset <key>\n");
         return 1;
     }
-    if (mp_cfg_unset(argv[1], "serial") != 0) {
-        printf("unknown key: %s\n", argv[1]);
-        return 1;
-    }
-    printf("ok\n");
+    const mp_cfg_key_t *def = find_key(argv[1]);
+    if (config_result(mp_cfg_unset(argv[1], "serial"))) return 1;
+    printf("%s\n", def && def->needs_reboot ?
+           "ok (applies after reboot)" : "ok");
     return 0;
 }
 
 static int cmd_list(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    const char *prefix = NULL;
+    bool overrides = false;
+    for (int index = 1; index < argc; index++) {
+        if (!strcmp(argv[index], "--overrides") && !overrides) overrides = true;
+        else if (!prefix && strncmp(argv[index], "--", 2)) prefix = argv[index];
+        else { puts("usage: list [prefix] [--overrides]"); return 1; }
+    }
+    size_t matches = 0;
     for (size_t i = 0; i < mp_cfg_count(); i++) {
         const mp_cfg_key_t *def = mp_cfg_at(i);
+        if ((prefix && strncmp(def->key, prefix, strlen(prefix))) ||
+            (overrides && !mp_cfg_is_overridden(def->key))) continue;
+        matches++;
         const char *mark = mp_cfg_is_overridden(def->key) ? "*" : " ";
         if (def->secret) {
             printf("%s %-16s ***\n", mark, def->key);
@@ -140,8 +154,10 @@ static int cmd_list(int argc, char **argv)
         } else {
             s[0] = '\0';
         }
-        printf("%s %-16s %s\n", mark, def->key, s);
+        printf("%s %-16s %-24s %s\n", mark, def->key, s,
+               def->needs_reboot ? "[reboot]" : "");
     }
+    if (!matches) puts("no matching keys");
     return 0;
 }
 
@@ -151,12 +167,14 @@ static int cmd_schema(int argc, char **argv)
         printf("usage: schema [prefix]\n");
         return 1;
     }
+    size_t matches = 0;
     const char *prefix = argc == 2 ? argv[1] : NULL;
     for (size_t i = 0; i < mp_cfg_count(); i++) {
         const mp_cfg_key_t *def = mp_cfg_at(i);
         if (prefix && strncmp(def->key, prefix, strlen(prefix)) != 0) {
             continue;
         }
+        matches++;
         printf("%s %s %s", def->key, mp_cfg_type_str(def->type),
                mp_cfg_scope_str(def->scope));
         if (def->type == MP_CFG_T_U32) {
@@ -186,6 +204,7 @@ static int cmd_schema(int argc, char **argv)
         if (def->description) printf(" — %s", def->description);
         printf("\n");
     }
+    if (!matches) puts("no matching keys");
     return 0;
 }
 
@@ -246,7 +265,8 @@ static int cmd_reset(int argc, char **argv)
         printf("this erases ALL runtime overrides; repeat: reset CONFIRM\n");
         return 1;
     }
-    printf("%s\n", mp_cfg_unset_all("serial") == 0 ? "ok" : "failed");
+    if (config_result(mp_cfg_unset_all("serial"))) return 1;
+    puts("ok (reboot to apply all defaults)");
     return 0;
 }
 
@@ -325,45 +345,286 @@ static int cmd_reboot(int argc, char **argv)
     return 0;
 }
 
+static int cmd_quiet(int argc, char **argv)
+{
+    if (argc == 2) {
+        if (strcmp(argv[1], "on") && strcmp(argv[1], "off")) {
+            puts("usage: quiet [on|off]");
+            return 1;
+        }
+        mp_console_io_set_quiet(!strcmp(argv[1], "on"));
+    }
+    printf("local log display: %s\n", mp_console_io_is_quiet() ? "off" : "on");
+    return 0;
+}
+
+static int cmd_terminal(int argc, char **argv)
+{
+    if (argc == 2) {
+        if (!strcmp(argv[1], "auto")) {
+            s_terminal_mode = "auto";
+            mp_linenoiseSetDumbMode(mp_linenoiseProbe() != 0);
+        } else if (!strcmp(argv[1], "ansi")) {
+            s_terminal_mode = "ansi";
+            mp_linenoiseSetDumbMode(0);
+        } else if (!strcmp(argv[1], "plain")) {
+            s_terminal_mode = "plain";
+            mp_linenoiseSetDumbMode(1);
+        } else {
+            puts("usage: terminal [auto|ansi|plain]");
+            return 1;
+        }
+    }
+    printf("terminal: %s (%s); Ctrl-L rechecks width in ANSI mode\n",
+           s_terminal_mode, mp_linenoiseIsDumbMode() ? "plain" : "ansi");
+    return 0;
+}
+
+typedef struct {
+    const char *name;
+    const char *arguments;
+    const char *description;
+    int (*handler)(int, char **);
+    int min_args;
+    int max_args;
+} command_t;
+
+static const command_t s_commands[] = {
+    {"help", " [command]", "show commands or command usage", cmd_help, 1, 2},
+    {"get", " <key>", "effective value (secrets redacted)", cmd_get, 2, 2},
+    {"set", " <key> <value>", "validate, persist and audit an override", cmd_set, 3, 3},
+    {"unset", " <key>", "restore the registered default", cmd_unset, 2, 2},
+    {"list", " [prefix] [--overrides]", "list keys; *=override, [reboot]=restart needed", cmd_list, 1, 3},
+    {"schema", " [prefix]", "types, defaults and constraints", cmd_schema, 1, 2},
+    {"personas", "", "effective personas and services", cmd_personas, 1, 1},
+    {"preset", " <persona-id> <recommended|minimal|full>", "apply a persona preset after reboot", cmd_preset, 3, 3},
+    {"reset", " CONFIRM", "erase all overrides", cmd_reset, 1, 2},
+    {"status", "", "device, network and heap snapshot", cmd_status, 1, 1},
+    {"listeners", "", "dump s419 listener tables", cmd_listeners, 1, 1},
+    {"logstats", "", "log pipeline counters", cmd_logstats, 1, 1},
+    {"logtest", "", "emit a test event", cmd_logtest, 1, 1},
+    {"quiet", " [on|off]", "pause local logs only; boot-local", cmd_quiet, 1, 2},
+    {"terminal", " [auto|ansi|plain]", "select terminal editing; boot-local", cmd_terminal, 1, 2},
+    {"reboot", "", "restart the device", cmd_reboot, 1, 1},
+};
+
+static int cmd_help(int argc, char **argv)
+{
+    for (size_t index = 0; index < sizeof(s_commands) / sizeof(s_commands[0]); index++) {
+        const command_t *command = &s_commands[index];
+        if (argc == 2 && strcmp(argv[1], command->name)) continue;
+        printf("  %s%s\n      %s\n", command->name, command->arguments, command->description);
+        if (argc == 2) return 0;
+    }
+    if (argc == 2) { puts("unknown command; type help"); return 1; }
+    puts("  Tab complete | Up/Down history | Ctrl-C cancel | Ctrl-L redraw");
+    return 0;
+}
+
+static int dispatch(void *context, int argc, char **argv)
+{
+    const command_t *command = context;
+    if (argc < command->min_args || argc > command->max_args) {
+        printf("usage: %s%s\n", command->name, command->arguments);
+        return 1;
+    }
+    return command->handler(argc, argv);
+}
+
+static char *command_hint(const char *line, int *color, int *bold)
+{
+    *color = 90;
+    *bold = 0;
+    for (size_t index = 0; index < sizeof(s_commands) / sizeof(s_commands[0]); index++) {
+        if (!strcmp(line, s_commands[index].name))
+            return (char *)s_commands[index].arguments;
+    }
+    return NULL;
+}
+
+static void add_choice(mp_linenoiseCompletions *choices, const char *line,
+                       size_t start, const char *word)
+{
+    size_t partial = strlen(line + start);
+    if (strncmp(line + start, word, partial)) return;
+    char result[256];
+    if (start + strlen(word) >= sizeof(result)) return;
+    memcpy(result, line, start);
+    strcpy(result + start, word);
+    mp_linenoiseAddCompletion(choices, result);
+}
+
+static void complete_command(const char *line, mp_linenoiseCompletions *choices)
+{
+    char copy[256];
+    size_t length = strlen(line);
+    if (length >= sizeof(copy) || strpbrk(line, "\\\"'")) return;
+    memcpy(copy, line, length + 1);
+    char *words[4];
+    size_t count = 0, start = 0;
+    bool in_word = false;
+    for (size_t index = 0; index <= length; index++) {
+        if (copy[index] && copy[index] != ' ' && copy[index] != '\t') {
+            if (!in_word) {
+                if (count == 4) return;
+                words[count++] = copy + index;
+                start = index;
+                in_word = true;
+            }
+        } else {
+            copy[index] = 0;
+            in_word = false;
+        }
+    }
+    if (!length || line[length - 1] == ' ' || line[length - 1] == '\t') {
+        if (count == 4) return;
+        start = length;
+        words[count++] = copy + length;
+    }
+    const char *command = words[0];
+    if (count == 1 || (count == 2 && !strcmp(command, "help"))) {
+        for (size_t index = 0; index < sizeof(s_commands) / sizeof(s_commands[0]); index++)
+            add_choice(choices, line, start, s_commands[index].name);
+    } else if (count == 2 && (!strcmp(command, "get") || !strcmp(command, "set") ||
+               !strcmp(command, "unset") || !strcmp(command, "schema") || !strcmp(command, "list"))) {
+        for (size_t index = 0; index < mp_cfg_count(); index++)
+            add_choice(choices, line, start, mp_cfg_at(index)->key);
+        if (!strcmp(command, "list")) add_choice(choices, line, start, "--overrides");
+    } else if (count == 3 && !strcmp(command, "set")) {
+        const mp_cfg_key_t *key = find_key(words[1]);
+        if (!key || key->secret) return;
+        if (key->options) {
+            for (size_t index = 0; key->options[index]; index++)
+                add_choice(choices, line, start, key->options[index]);
+        } else if (key->type == MP_CFG_T_BOOL) {
+            add_choice(choices, line, start, "true");
+            add_choice(choices, line, start, "false");
+        }
+    } else if (count == 2 && !strcmp(command, "preset")) {
+        for (size_t index = 0; index < mp_persona_count(); index++)
+            add_choice(choices, line, start, mp_persona_by_index(index)->id);
+    } else if (count == 3 && !strcmp(command, "preset")) {
+        add_choice(choices, line, start, "recommended");
+        add_choice(choices, line, start, "minimal");
+        add_choice(choices, line, start, "full");
+    } else if (count == 2 && !strcmp(command, "quiet")) {
+        add_choice(choices, line, start, "on");
+        add_choice(choices, line, start, "off");
+    } else if (count == 2 && !strcmp(command, "terminal")) {
+        add_choice(choices, line, start, "auto");
+        add_choice(choices, line, start, "ansi");
+        add_choice(choices, line, start, "plain");
+    } else if (count == 3 && !strcmp(command, "list")) {
+        if (!strcmp(words[1], "--overrides")) {
+            for (size_t index = 0; index < mp_cfg_count(); index++)
+                add_choice(choices, line, start, mp_cfg_at(index)->key);
+        } else add_choice(choices, line, start, "--overrides");
+    }
+}
+
+static bool safe_history(const char *line)
+{
+    char copy[256];
+    snprintf(copy, sizeof(copy), "%s", line);
+    char *args[8];
+    size_t count = esp_console_split_argv(copy, args, 8);
+    bool safe = count > 0;
+    if (safe && !strcmp(args[0], "set")) {
+        const mp_cfg_key_t *key = count == 3 ? find_key(args[1]) : NULL;
+        safe = key && !key->secret;
+    }
+    memset(copy, 0, sizeof(copy));
+    return safe;
+}
+
+static void console_task(void *argument)
+{
+    (void)argument;
+    setvbuf(stdin, NULL, _IONBF, 0);
+    mp_linenoiseSetReadFunction(read);
+    mp_linenoiseSetMaxLineLen(256);
+    mp_linenoiseHistorySetMaxLen(32);
+    mp_linenoiseSetMultiLine(1);
+    mp_linenoiseSetCompletionCallback(complete_command);
+    mp_linenoiseSetHintsCallback(command_hint);
+    mp_linenoiseSetDumbMode(mp_linenoiseProbe() != 0);
+    puts("\nMicroPot console | help | Tab complete | Ctrl-C cancel");
+    printf("terminal: %s; logs enabled (quiet on to pause local display)\n",
+           mp_linenoiseIsDumbMode() ? "plain; terminal ansi to enable editing" : "ansi");
+    for (;;) {
+        mp_linenoiseFlushLogs();
+        const char *prompt = mp_linenoiseIsDumbMode() ? "micropot> " :
+                             "\x1b[36mmicropot\x1b[0m> ";
+        errno = 0;
+        char *line = mp_linenoise(prompt);
+        if (!line) {
+            if (errno == E2BIG) puts("error: line too long (maximum 255 bytes); discarded");
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        if (safe_history(line)) mp_linenoiseHistoryAdd(line);
+        int result = 0;
+        esp_err_t error = esp_console_run(line, &result);
+        if (error == ESP_ERR_NOT_FOUND) puts("unknown command; type help");
+        else if (error != ESP_OK && error != ESP_ERR_INVALID_ARG)
+            printf("console error: %s\n", esp_err_to_name(error));
+        memset(line, 0, 256);
+        mp_linenoiseFree(line);
+    }
+}
+
 esp_err_t mp_cli_start(void)
 {
-    esp_console_repl_t *repl = NULL;
-    esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
-    repl_cfg.prompt = "micropot> ";
-    repl_cfg.max_cmdline_length = 256;
-    repl_cfg.task_stack_size = 4096;
-
-    esp_console_dev_uart_config_t uart_cfg = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
-    esp_err_t err = esp_console_new_repl_uart(&uart_cfg, &repl_cfg, &repl);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "repl init failed: %s", esp_err_to_name(err));
-        return err;
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&s_started, &expected, true))
+        return ESP_ERR_INVALID_STATE;
+    esp_err_t error = esp_stdio_install_io_driver();
+    if (error != ESP_OK) goto failed;
+#if CONFIG_ESP_CONSOLE_UART
+    if (uart_vfs_dev_port_set_rx_line_endings(CONFIG_ESP_CONSOLE_UART_NUM, ESP_LINE_ENDINGS_LF) != 0) {
+        error = ESP_FAIL;
+        goto uninstall;
     }
-
-    static const esp_console_cmd_t cmds[] = {
-        { .command = "help",     .help = "show commands",            .func = cmd_help },
-        { .command = "get",      .help = "get <key>",                .func = cmd_get },
-        { .command = "set",      .help = "set <key> <value>",        .func = cmd_set },
-        { .command = "unset",    .help = "unset <key>",              .func = cmd_unset },
-        { .command = "list",     .help = "list all config keys",     .func = cmd_list },
-        { .command = "schema",   .help = "schema [prefix]",          .func = cmd_schema },
-        { .command = "personas", .help = "show effective personas",  .func = cmd_personas },
-        { .command = "preset",   .help = "preset <id> <name>",       .func = cmd_preset },
-        { .command = "reset",    .help = "reset CONFIRM",            .func = cmd_reset },
-        { .command = "status",   .help = "device snapshot",          .func = cmd_status },
-        { .command = "listeners", .help = "dump s419 listener tables", .func = cmd_listeners },
-        { .command = "logstats", .help = "log pipeline counters",    .func = cmd_logstats },
-        { .command = "logtest",  .help = "emit a test event",        .func = cmd_logtest },
-        { .command = "reboot",   .help = "restart the device",       .func = cmd_reboot },
-    };
-    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
-        esp_console_cmd_register(&cmds[i]);
+#elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    usb_serial_jtag_vfs_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
+#elif CONFIG_ESP_CONSOLE_USB_CDC
+    esp_vfs_dev_cdcacm_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
+#endif
+    int flags = fcntl(fileno(stdin), F_GETFL);
+    if (flags < 0 || fcntl(fileno(stdin), F_SETFL, flags | O_NONBLOCK) < 0) {
+        error = ESP_FAIL;
+        goto uninstall;
     }
-    err = esp_console_start_repl(repl);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "repl start failed: %s", esp_err_to_name(err));
-        return err;
+    esp_console_config_t config = ESP_CONSOLE_CONFIG_DEFAULT();
+    config.max_cmdline_args = 8;
+    config.max_cmdline_length = 256;
+    error = esp_console_init(&config);
+    if (error != ESP_OK) goto uninstall;
+    for (size_t index = 0; index < sizeof(s_commands) / sizeof(s_commands[0]); index++) {
+        const command_t *command = &s_commands[index];
+        esp_console_cmd_t registration = {
+            .command = command->name,
+            .help = command->description,
+            .hint = command->arguments,
+            .func_w_context = dispatch,
+            .context = (void *)command,
+        };
+        error = esp_console_cmd_register(&registration);
+        if (error != ESP_OK) goto deinit;
     }
-    ESP_LOGI(TAG, "serial CLI ready (help)");
+    error = mp_console_io_start();
+    if (error != ESP_OK) goto deinit;
+    if (xTaskCreate(console_task, "console", 4096, NULL, 5, NULL) != pdPASS) {
+        mp_console_io_stop();
+        error = ESP_ERR_NO_MEM;
+        goto deinit;
+    }
     return ESP_OK;
+deinit:
+    esp_console_deinit();
+uninstall:
+    esp_stdio_uninstall_io_driver();
+failed:
+    atomic_store(&s_started, false);
+    return error;
 }

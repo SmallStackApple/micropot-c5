@@ -103,8 +103,10 @@ Notable fields and behaviour:
   watermarks; see [`MEMORY.md`](MEMORY.md).
 
 Console event echo is disabled by default (`CONFIG_MICROPOT_LOG_CONSOLE`).
-Enable it only for active development, not flood testing: blocking UART
-output can starve the idle task. The collector remains the primary event sink.
+Normal ESP-IDF diagnostic logs remain enabled. When event echo is enabled,
+it shares a bounded local queue with diagnostic logs; a full queue drops
+local log fragments and reports the count. Collector delivery is independent
+of local console drops and remains the primary event sink.
 
 ## Configuration
 
@@ -229,9 +231,44 @@ It supports `--tcp`, `--raw` and the commands `ping`, `status`, `list`, `get`,
 `set`, `unset`, `schema`, `personas`, `preset`, `reset`, `log.stats`,
 `log.test` and `reboot`.
 
-The serial `micropot>` REPL provides the same command set without HMAC as a
-local rescue path. The default PSK `change-me` emits a
+The serial `micropot>` REPL provides configuration and status commands without
+HMAC as a local rescue path. Serial event commands are named `logstats` and
+`logtest` (control protocol: `log.stats` and `log.test`). Use `help` to list
+the serial commands. The default PSK `change-me` emits a
 `system.config_warn` event at boot and should be replaced.
+
+### Serial console
+
+The cyan prompt follows the latest log output. In ANSI mode, incoming logs
+temporarily erase the edit area, print above the prompt, then restore the
+input and its logical cursor position, including wrapped lines. Ordinary
+typing at the end of a line avoids a full redraw when possible.
+
+- `help [command]` shows usage; Tab completes commands, keys and supported
+  values, or lists candidates. Up/Down browse up to 32 in-memory commands
+  while preserving the current draft.
+- Left/Right, Home/End and Delete edit the line. Ctrl-A/E move to its
+  beginning/end, Ctrl-U clears it, Ctrl-K deletes its remaining suffix,
+  Ctrl-W removes the previous word and Ctrl-C cancels.
+- `quiet on` pauses local logs; `quiet off` resumes them. This setting lasts
+  until reboot and does not change collector delivery or persisted config.
+- `terminal auto` probes ANSI support; `terminal ansi` forces editing and
+  `terminal plain` selects a basic prompt. Ctrl-L clears and redraws the
+  ANSI terminal and probes the width again after a resize. The fallback
+  width is 80 columns; supported ANSI widths start at 20 columns.
+- Lines are limited to 255 bytes. Overlong input is discarded through
+  Enter or Ctrl-C so a truncated command cannot execute. CR, LF and CRLF
+  submissions are accepted. Editing and column calculations assume ASCII.
+- Secret-valued `set` commands are excluded from history; characters typed
+  at the console are still visible on screen.
+
+Local output uses an 8 KiB queue and batches up to 1 KiB at roughly 50 ms
+intervals. Partial log lines may wait 100 ms before being displayed. A single
+formatted diagnostic fragment is limited to 1023 bytes with a truncation
+marker. In plain mode, logs wait until the current input is submitted or
+cancelled, including while the prompt is idle; no ANSI redraw is attempted.
+`list [prefix] [--overrides]` filters configuration keys; `*` marks overrides
+and `[reboot]` marks changes that require restart.
 
 ## Management web UI
 

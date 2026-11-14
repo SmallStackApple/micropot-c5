@@ -13,12 +13,14 @@ INC := -Istubs \
        -I$(ROOT)/components/mp_core/include \
        -I$(ROOT)/components/mp_cfg/include \
        -I$(ROOT)/components/mp_log/include \
+       -I$(ROOT)/components/mp_console_io/include \
        -I$(ROOT)/components/mp_http_ui/include \
        -I$(ROOT)/components/mp_linekit/include \
        -I$(ROOT)/components/mp_stack419/include \
        -I$(ROOT)/components/mp_stack419
 
-TESTS := test_cfg test_crypt test_evt test_form test_linekit test_persona_cfg test_s419pkt
+TESTS := test_cfg test_crypt test_evt test_form test_linekit test_persona_cfg test_s419pkt \
+         test_console_buffer test_console_editor
 
 all: run
 
@@ -53,6 +55,15 @@ test_persona_cfg: test_persona_cfg.c $(ROOT)/components/mp_cfg/mp_cfg.c \
 test_s419pkt: test_s419pkt.c $(ROOT)/components/mp_stack419/s419_pkt.c test_util.h
 	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-unused-function $(INC) \
 	    -o $@ $< $(ROOT)/components/mp_stack419/s419_pkt.c
+
+test_console_buffer: test_console_buffer.c $(ROOT)/components/mp_console_io/mp_console_buffer.c test_util.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $< $(ROOT)/components/mp_console_io/mp_console_buffer.c
+
+test_console_editor: test_console_editor.c $(ROOT)/components/mp_cli/mp_linenoise.c \
+	$(ROOT)/components/mp_cli/mp_linenoise.h $(ROOT)/components/mp_console_io/mp_console_buffer.c test_util.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable \
+	    -Wno-unused-function -Iconsole_stubs $(INC) -o $@ $< \
+	    $(ROOT)/components/mp_console_io/mp_console_buffer.c
 
 run: $(TESTS)
 	@status=0; \

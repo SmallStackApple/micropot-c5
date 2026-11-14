@@ -414,7 +414,6 @@ void app_main(void)
     /* Management plane on its own dedicated address (no-op when mgmt.ip
      * is unset) plus the serial CLI fallback. */
     mp_ctl_start();
-    mp_cli_start();
     /* vdev inventory + narrative coherence: distinct brand vendors on one
      * shared MAC read as "one box with aliases" — warn, don't forbid. */
     const char *va, *vb;
@@ -458,4 +457,8 @@ void app_main(void)
 #if CONFIG_MICROPOT_LINK_PROBES
     xTaskCreate(stats_task, "probes", 2048, NULL, 3, NULL);
 #endif
+    err = mp_cli_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "serial console start failed: %s", esp_err_to_name(err));
+    }
 }
