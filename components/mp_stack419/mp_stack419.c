@@ -43,7 +43,6 @@ esp_err_t mp_stack419_init(const mp_s419_params_t *params)
     if (!params) {
         return ESP_ERR_INVALID_ARG;
     }
-    s419_isn_init();
     s419_core_init(params);
     s_inited = true;
     ESP_LOGI(TAG, "Linux 4.19 TCP/IP engine initialised");

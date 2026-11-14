@@ -18,6 +18,7 @@
 #include "mp_cfg.h"
 #include "mp_log.h"
 #include "mp_net.h"
+#include "mp_persona_cfg.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
@@ -30,6 +31,9 @@ static const char *const s_commands =
     "  set <key> <value>    override (validated, persisted, audited)\n"
     "  unset <key>          back to the registered default\n"
     "  list                 all keys (secrets redacted, *=overridden)\n"
+    "  schema [prefix]      typed metadata, defaults and constraints\n"
+    "  personas             effective persona presets, services and profiles\n"
+    "  preset <id> <name>   recommended|minimal|full (after reboot)\n"
     "  reset                factory-reset all overrides (ask twice)\n"
     "  status               device snapshot\n"
     "  logstats             log pipeline counters\n"
@@ -88,18 +92,9 @@ static int cmd_set(int argc, char **argv)
         return 1;
     }
     mp_cfg_value_t v = { 0 };
-    switch (def->type) {
-    case MP_CFG_T_STR:
-    case MP_CFG_T_IP:
-        strlcpy(v.u.str, argv[2], sizeof(v.u.str));
-        break;
-    case MP_CFG_T_U32:
-        v.u.u32 = (uint32_t)strtoul(argv[2], NULL, 10);
-        break;
-    case MP_CFG_T_BOOL:
-        v.u.b = strcmp(argv[2], "true") == 0 || strcmp(argv[2], "1") == 0 ||
-                strcmp(argv[2], "yes") == 0 || strcmp(argv[2], "on") == 0;
-        break;
+    if (mp_cfg_parse(def, argv[2], &v) != 0) {
+        printf("invalid value for %s (%s)\n", argv[1], mp_cfg_type_str(def->type));
+        return 1;
     }
     int r = mp_cfg_set(argv[1], &v, "serial");
     if (r == -2) {
@@ -147,6 +142,101 @@ static int cmd_list(int argc, char **argv)
         }
         printf("%s %-16s %s\n", mark, def->key, s);
     }
+    return 0;
+}
+
+static int cmd_schema(int argc, char **argv)
+{
+    if (argc > 2) {
+        printf("usage: schema [prefix]\n");
+        return 1;
+    }
+    const char *prefix = argc == 2 ? argv[1] : NULL;
+    for (size_t i = 0; i < mp_cfg_count(); i++) {
+        const mp_cfg_key_t *def = mp_cfg_at(i);
+        if (prefix && strncmp(def->key, prefix, strlen(prefix)) != 0) {
+            continue;
+        }
+        printf("%s %s %s", def->key, mp_cfg_type_str(def->type),
+               mp_cfg_scope_str(def->scope));
+        if (def->type == MP_CFG_T_U32) {
+            printf(" [%lu..%lu]", (unsigned long)def->u32_min,
+                   (unsigned long)def->u32_max);
+        }
+        if (def->options) {
+            printf(" {");
+            for (size_t j = 0; def->options[j]; j++) {
+                printf("%s%s", j ? "|" : "", def->options[j]);
+            }
+            printf("}");
+        }
+        if (def->unit) printf(" %s", def->unit);
+        if (def->needs_reboot) printf(" reboot");
+        if (def->secret) printf(" secret");
+        if (def->advanced) printf(" advanced");
+        if (def->dangerous) printf(" dangerous");
+        printf("\n  default=");
+        if (def->secret) {
+            printf("***");
+        } else {
+            char value[MP_CFG_STR_MAX + 12];
+            mp_cfg_value_str(def->type, &def->dflt, value, sizeof(value));
+            printf("%s", value);
+        }
+        if (def->description) printf(" — %s", def->description);
+        printf("\n");
+    }
+    return 0;
+}
+
+static uint16_t persona_default_port(const char *service)
+{
+    if (strcmp(service, "telnet") == 0) return 23;
+    if (strcmp(service, "ssh") == 0 || strcmp(service, "sshd") == 0) return 22;
+    if (strcmp(service, "ftpd") == 0) return 21;
+    return 80;
+}
+
+static int cmd_personas(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    static const char *const services[] = {
+        "telnet", "http", "httpd", "ssh", "sshd", "ftpd"
+    };
+    for (size_t i = 0; i < mp_persona_count(); i++) {
+        const mp_persona_t *p = mp_persona_by_index(i);
+        char host[MP_CFG_STR_MAX + 1], wire[MP_CFG_STR_MAX + 1], preset[16];
+        printf("%s (%s, ns=%s) preset=%s\n", p->id, p->brand_id, p->cfg_ns,
+               mp_persona_preset(p, preset, sizeof(preset)));
+        const char *selected = mp_persona_wire(p, wire, sizeof(wire));
+        printf("  host=%s wire=%s\n",
+               mp_persona_hostname(p, host, sizeof(host)),
+               selected && selected[0] ? selected : "auto");
+        printf("  services:");
+        for (size_t s = 0; s < sizeof(services) / sizeof(services[0]); s++) {
+            if (mp_persona_service_enabled(p, services[s])) {
+                printf(" %s:%u", services[s],
+                       mp_persona_service_port(p, services[s],
+                                               persona_default_port(services[s])));
+            }
+        }
+        printf("\n");
+    }
+    return 0;
+}
+
+static int cmd_preset(int argc, char **argv)
+{
+    if (argc != 3) {
+        printf("usage: preset <persona-id> <recommended|minimal|full>\n");
+        return 1;
+    }
+    const mp_persona_t *p = mp_persona_find(argv[1]);
+    if (!p || mp_persona_apply_preset(p, argv[2], "serial") != ESP_OK) {
+        printf("unknown persona or preset\n");
+        return 1;
+    }
+    printf("ok (applies after reboot)\n");
     return 0;
 }
 
@@ -256,6 +346,9 @@ esp_err_t mp_cli_start(void)
         { .command = "set",      .help = "set <key> <value>",        .func = cmd_set },
         { .command = "unset",    .help = "unset <key>",              .func = cmd_unset },
         { .command = "list",     .help = "list all config keys",     .func = cmd_list },
+        { .command = "schema",   .help = "schema [prefix]",          .func = cmd_schema },
+        { .command = "personas", .help = "show effective personas",  .func = cmd_personas },
+        { .command = "preset",   .help = "preset <id> <name>",       .func = cmd_preset },
         { .command = "reset",    .help = "reset CONFIRM",            .func = cmd_reset },
         { .command = "status",   .help = "device snapshot",          .func = cmd_status },
         { .command = "listeners", .help = "dump s419 listener tables", .func = cmd_listeners },

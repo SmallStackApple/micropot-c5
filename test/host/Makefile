@@ -18,7 +18,7 @@ INC := -Istubs \
        -I$(ROOT)/components/mp_stack419/include \
        -I$(ROOT)/components/mp_stack419
 
-TESTS := test_cfg test_crypt test_evt test_form test_linekit test_s419pkt
+TESTS := test_cfg test_crypt test_evt test_form test_linekit test_persona_cfg test_s419pkt
 
 all: run
 
@@ -37,6 +37,18 @@ test_form: test_form.c $(ROOT)/components/mp_http_ui/mp_form.c test_util.h
 
 test_linekit: test_linekit.c $(ROOT)/components/mp_linekit/mp_linekit.c test_util.h
 	$(CC) $(CFLAGS) $(INC) -o $@ $< $(ROOT)/components/mp_linekit/mp_linekit.c
+
+test_persona_cfg: test_persona_cfg.c $(ROOT)/components/mp_cfg/mp_cfg.c \
+	$(ROOT)/components/mp_core/mp_brand.c $(ROOT)/components/mp_core/mp_persona.c \
+	$(ROOT)/components/mp_core/mp_persona_cfg.c $(ROOT)/components/mp_core/mp_wprof.c \
+	$(ROOT)/components/mp_stack419/s419_profile.c test_util.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $< \
+	    $(ROOT)/components/mp_cfg/mp_cfg.c \
+	    $(ROOT)/components/mp_core/mp_brand.c \
+	    $(ROOT)/components/mp_core/mp_persona.c \
+	    $(ROOT)/components/mp_core/mp_persona_cfg.c \
+	    $(ROOT)/components/mp_core/mp_wprof.c \
+	    $(ROOT)/components/mp_stack419/s419_profile.c
 
 test_s419pkt: test_s419pkt.c $(ROOT)/components/mp_stack419/s419_pkt.c test_util.h
 	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-unused-function $(INC) \

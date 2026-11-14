@@ -278,6 +278,18 @@ static void httpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     if (!b || !b->server_hdr) {
         return;
     }
+    char server[MP_CFG_STR_MAX + 1], realm[MP_CFG_STR_MAX + 1];
+    char name[MP_CFG_STR_MAX + 1];
+    mp_httpd_behavior_t effective = *b;
+    effective.server_hdr = mp_persona_cfg_str(svc->persona, "http.server",
+                                              b->server_hdr, server,
+                                              sizeof(server));
+    effective.realm = mp_persona_cfg_str(svc->persona, "http.realm", b->realm,
+                                         realm, sizeof(realm));
+    effective.server_name = mp_persona_cfg_str(svc->persona, "http.name",
+                                               b->server_name, name,
+                                               sizeof(name));
+    b = &effective;
     const uint16_t port = svc->bind.port;
     char *rbuf = malloc(REQ_MAX);
     if (!rbuf) {
@@ -366,7 +378,8 @@ static void httpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
                         *colon = '\0';
                         strlcpy(user, req.auth, sizeof(user));
                         strlcpy(pass, colon + 1, sizeof(pass));
-                        ok = mp_creds_match(b->creds, b->n_creds, user, pass);
+                        ok = mp_persona_creds_match(svc->persona, b->creds,
+                                                    b->n_creds, user, pass);
                     }
                     mp_log_http_login(sess, user, pass, ok);
                 }

@@ -14,6 +14,7 @@
 
 #include "mp_brand.h"
 #include "mp_cfg.h"
+#include "mp_persona_cfg.h"
 #include "mp_vdev.h"
 
 static const char *TAG = "mp_vdev";
@@ -33,8 +34,14 @@ static size_t    s_n;
 
 static const mp_cfg_key_t s_cfg_keys[] = {
 #define MP_VDEV_KEY(n, ip_dflt, persona_dflt) \
-    { "vdev" #n ".ip", MP_CFG_T_IP, { .u.str = ip_dflt }, 0, 0, NULL, false, NULL, true }, \
-    { "vdev" #n ".persona", MP_CFG_T_STR, { .u.str = persona_dflt }, 0, 0, NULL, false, NULL, true },
+    { .key = "vdev" #n ".ip", .type = MP_CFG_T_IP, \
+      .dflt = { .u.str = ip_dflt }, .needs_reboot = true, \
+      .group = "vdev", .description = "Virtual-device IPv4 alias", \
+      .dangerous = true }, \
+    { .key = "vdev" #n ".persona", .type = MP_CFG_T_STR, \
+      .dflt = { .u.str = persona_dflt }, .needs_reboot = true, \
+      .group = "vdev", .description = "Virtual-device persona id", \
+      .dangerous = true },
     MP_VDEV_SLOTS(MP_VDEV_KEY)
 #undef MP_VDEV_KEY
 };
@@ -61,7 +68,9 @@ esp_err_t mp_vdev_load(void)
             ESP_LOGW(TAG, "vdev%d: unknown persona '%s', slot skipped", i, pid);
             continue;
         }
-        if (!p->wire) {
+        char wire_buf[MP_CFG_STR_MAX + 1];
+        const char *wire = mp_persona_wire(p, wire_buf, sizeof(wire_buf));
+        if (!wire || !wire[0]) {
             /* only a packet-crafting engine can serve an address lwIP does
              * not own: aliases of wire-less personas ride the default
              * backend (s419 when any linux419 persona is present) */

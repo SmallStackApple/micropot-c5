@@ -40,10 +40,12 @@ No `mp_core`/`mp_brand.h` edits are required.
 ## Add a persona / virtual IP
 
 Add the persona to `s_personas` in `components/mp_core/mp_persona.c` with its
-brand id, service list, hostname and optional wire profile. Select it as the
-primary with Kconfig or the runtime `persona` key. For an alias, assign its id
-to a `vdev1..7.persona` key and configure the matching `.ip`; aliases require
-a packet-engine wire profile and a reboot.
+brand id, service list, hostname and optional wire profile. Also assign a
+short unique `cfg_ns` (NVS keys are limited to 15 characters) and the service
+retained by `minimal_service`. Select it as the primary with Kconfig or the
+runtime `persona` key. For an alias, assign its id to a `vdev1..7.persona` key
+and configure the matching `.ip`; aliases require a packet-engine wire profile
+and a reboot.
 
 Services carry `mp_bind_t {vaddr, port}` and the registry creates the required
 per-IP instances. See [`PERSONAS.md`](PERSONAS.md) for runtime behaviour and
@@ -53,15 +55,23 @@ current alias limitations.
 
 Define the parameter block and `mp_wprof_t` next to the packet engine (see
 `mp_wprof_linux419`), register the profile in `register_all()` and reference
-its id from a persona. Keep the wire profile independent of brand data.
+its id from a persona or a scoped `<ns>.wire` override. Keep the wire profile
+independent of brand data. stack419 resolves parameters per persona and keeps
+ISN/IP-ID state per virtual device, so a new parameter preset does not require
+service or brand changes. If the target needs different TCP semantics rather
+than different values, implement and validate those semantics explicitly;
+do not claim a new OS fingerprint from parameter changes alone.
 
 ## Add a configuration key
 
 Register an `mp_cfg_key_t` in the component that owns the setting. Validation,
 NVS persistence, audit events, control-channel access and serial CLI access
-come from `mp_cfg`. Mark keys `needs_reboot` when listeners or network state
-cannot be rebuilt safely in place, and supply an `on_change` hook for live
-settings.
+come from `mp_cfg`. Use `mp_cfg_parse()` for text input instead of ad-hoc
+`strtoul` conversions. Fill the scope/group/description/range/options and
+advanced/dangerous metadata so `schema` clients can render the setting. Mark
+keys `needs_reboot` when listeners or network state cannot be rebuilt safely
+in place, and supply an `on_change` hook for live settings. Persona-scoped
+keys use `mp_persona_cfg_key()` and the helpers in `mp_persona_cfg.h`.
 
 ## Conventions
 

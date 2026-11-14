@@ -4,6 +4,7 @@ idf_component_register(
         "s419_core.c"
         "s419_isn.c"
         "s419_pkt.c"
+        "s419_profile.c"
         "s419_siphash.c"
         "s419_tcp.c"
         "s419_tcp_in.c"

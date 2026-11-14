@@ -27,6 +27,8 @@ typedef struct {
     uint8_t     n_services;
     const char *hostname;
     const char *wire;                 /* wire profile id (mp_wprof), NULL = lwIP */
+    const char *cfg_ns;               /* short stable NVS namespace, e.g. "cam" */
+    const char *minimal_service;      /* service retained by the minimal preset */
 } mp_persona_t;
 
 /** Currently selected persona (chosen by Kconfig, or a runtime override). */

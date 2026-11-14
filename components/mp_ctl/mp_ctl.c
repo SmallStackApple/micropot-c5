@@ -31,6 +31,7 @@
 #include "mp_ctl.h"
 #include "mp_linekit.h"
 #include "mp_log.h"
+#include "mp_persona_cfg.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
@@ -53,10 +54,23 @@ static const char *TAG = "mp_ctl";
 /* ------------------------------------------------------------ config keys */
 
 static const mp_cfg_key_t s_cfg_keys[] = {
-    { "mgmt.ip",   MP_CFG_T_IP,  { .u.str = CONFIG_MICROPOT_MGMT_IP }, 0, 0, NULL, false, NULL, true },
-    { "ctl.port",  MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_CTL_PORT }, 1, 65535, NULL, false, NULL, true },
-    { "ctl.psk",   MP_CFG_T_STR, { .u.str = CONFIG_MICROPOT_CTL_PSK }, 0, 0, NULL, true, NULL, false },
-    { "ctl.admin", MP_CFG_T_IP,  { .u.str = CONFIG_MICROPOT_CTL_ADMIN }, 0, 0, NULL, false, NULL, false },
+    { .key = "mgmt.ip", .type = MP_CFG_T_IP,
+      .dflt = { .u.str = CONFIG_MICROPOT_MGMT_IP }, .needs_reboot = true,
+      .group = "management", .description = "Dedicated management IPv4 alias",
+      .dangerous = true },
+    { .key = "ctl.port", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = CONFIG_MICROPOT_CTL_PORT },
+      .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+      .group = "management", .description = "Signed control channel port",
+      .unit = "port", .dangerous = true },
+    { .key = "ctl.psk", .type = MP_CFG_T_STR,
+      .dflt = { .u.str = CONFIG_MICROPOT_CTL_PSK }, .secret = true,
+      .group = "management", .description = "Control channel HMAC key",
+      .dangerous = true },
+    { .key = "ctl.admin", .type = MP_CFG_T_IP,
+      .dflt = { .u.str = CONFIG_MICROPOT_CTL_ADMIN }, .group = "management",
+      .description = "Admin source IPv4 ACL (0.0.0.0 = any)",
+      .dangerous = true },
 };
 
 static bool ctl_acl(uint32_t src_ip)
@@ -234,12 +248,21 @@ static void cmd_log_stats(jw_t *w)
     jw_raw(w, tmp);
 }
 
-static void cmd_list(jw_t *w)
+static void cmd_list(jw_t *w, const char *prefix)
 {
     jw_raw(w, "{");
     bool first = true;
     for (size_t i = 0; i < mp_cfg_count(); i++) {
         const mp_cfg_key_t *k = mp_cfg_at(i);
+        /* Legacy list remains small enough for UDP and existing Web clients.
+         * Scoped keys are queried explicitly, e.g. list k=cam. */
+        if (prefix && prefix[0]) {
+            if (strncmp(k->key, prefix, strlen(prefix)) != 0) {
+                continue;
+            }
+        } else if (k->scope != MP_CFG_SCOPE_GLOBAL) {
+            continue;
+        }
         if (!first) {
             jw_raw(w, ",");
         }
@@ -260,6 +283,134 @@ static void cmd_list(jw_t *w)
         }
     }
     jw_raw(w, "}");
+}
+
+static void schema_value(jw_t *w, const mp_cfg_key_t *def,
+                         const mp_cfg_value_t *value)
+{
+    if (def->secret) {
+        jw_str(w, "***");
+        return;
+    }
+    char text[MP_CFG_STR_MAX + 12];
+    mp_cfg_value_str(def->type, value, text, sizeof(text));
+    jw_str(w, text);
+}
+
+static void schema_item(jw_t *w, const mp_cfg_key_t *def)
+{
+    char tmp[160];
+    mp_cfg_value_t value;
+    mp_cfg_get(def->key, &value);
+    jw_raw(w, "{\"key\":"); jw_str(w, def->key);
+    jw_raw(w, ",\"type\":"); jw_str(w, mp_cfg_type_str(def->type));
+    jw_raw(w, ",\"scope\":"); jw_str(w, mp_cfg_scope_str(def->scope));
+    jw_raw(w, ",\"scope_id\":"); jw_str(w, def->scope_id ? def->scope_id : "");
+    jw_raw(w, ",\"group\":"); jw_str(w, def->group ? def->group : "general");
+    jw_raw(w, ",\"description\":");
+    jw_str(w, def->description ? def->description : "");
+    if (def->unit) { jw_raw(w, ",\"unit\":"); jw_str(w, def->unit); }
+    jw_raw(w, ",\"value\":");
+    schema_value(w, def, &value);
+    jw_raw(w, ",\"default\":");
+    schema_value(w, def, &def->dflt);
+    snprintf(tmp, sizeof(tmp), ",\"overridden\":%d,\"reboot\":%d,"
+             "\"advanced\":%d,\"dangerous\":%d,\"secret\":%d",
+             mp_cfg_is_overridden(def->key), def->needs_reboot,
+             def->advanced, def->dangerous, def->secret);
+    jw_raw(w, tmp);
+    if (def->type == MP_CFG_T_U32) {
+        snprintf(tmp, sizeof(tmp), ",\"min\":%lu,\"max\":%lu",
+                 (unsigned long)def->u32_min, (unsigned long)def->u32_max);
+        jw_raw(w, tmp);
+    }
+    if (def->options) {
+        jw_raw(w, ",\"options\":[");
+        for (size_t i = 0; def->options[i]; i++) {
+            if (i) jw_raw(w, ",");
+            jw_str(w, def->options[i]);
+        }
+        jw_raw(w, "]");
+    }
+    jw_raw(w, "}");
+}
+
+/* Prefix in k, zero-based registry offset in v. The response is bounded by
+ * CTL_REPLY_MAX; next is the next registry index, or 0 when complete. */
+static void cmd_schema(jw_t *w, const char *prefix, size_t offset)
+{
+    jw_raw(w, "{\"v\":1,\"items\":[");
+    bool first = true;
+    size_t next = 0;
+    for (size_t i = offset; i < mp_cfg_count(); i++) {
+        const mp_cfg_key_t *def = mp_cfg_at(i);
+        if (prefix && prefix[0] &&
+            strncmp(def->key, prefix, strlen(prefix)) != 0) {
+            continue;
+        }
+        size_t saved_len = w->len;
+        bool saved_ok = w->ok;
+        if (!first) jw_raw(w, ",");
+        schema_item(w, def);
+        if (!w->ok || w->len + 32 >= w->cap) {
+            w->len = saved_len;
+            w->ok = saved_ok;
+            w->buf[w->len] = '\0';
+            next = i;
+            break;
+        }
+        first = false;
+    }
+    char tmp[32];
+    jw_raw(w, "],\"next\":");
+    snprintf(tmp, sizeof(tmp), "%u", (unsigned)next);
+    jw_raw(w, tmp);
+    jw_raw(w, "}");
+}
+
+static uint16_t persona_default_port(const char *service)
+{
+    if (strcmp(service, "telnet") == 0) return 23;
+    if (strcmp(service, "ssh") == 0 || strcmp(service, "sshd") == 0) return 22;
+    if (strcmp(service, "ftpd") == 0) return 21;
+    return 80;
+}
+
+static void cmd_personas(jw_t *w)
+{
+    static const char *const services[] = {
+        "telnet", "http", "httpd", "ssh", "sshd", "ftpd"
+    };
+    jw_raw(w, "[");
+    for (size_t i = 0; i < mp_persona_count(); i++) {
+        const mp_persona_t *p = mp_persona_by_index(i);
+        char host[MP_CFG_STR_MAX + 1], wire[MP_CFG_STR_MAX + 1], preset[16];
+        if (i) jw_raw(w, ",");
+        jw_raw(w, "{\"id\":"); jw_str(w, p->id);
+        jw_raw(w, ",\"ns\":"); jw_str(w, p->cfg_ns);
+        jw_raw(w, ",\"brand\":"); jw_str(w, p->brand_id);
+        jw_raw(w, ",\"preset\":");
+        jw_str(w, mp_persona_preset(p, preset, sizeof(preset)));
+        jw_raw(w, ",\"hostname\":");
+        jw_str(w, mp_persona_hostname(p, host, sizeof(host)));
+        const char *selected = mp_persona_wire(p, wire, sizeof(wire));
+        jw_raw(w, ",\"wire\":"); jw_str(w, selected ? selected : "");
+        jw_raw(w, ",\"services\":{");
+        bool first = true;
+        for (size_t s = 0; s < sizeof(services) / sizeof(services[0]); s++) {
+            if (!mp_persona_service_enabled(p, services[s])) continue;
+            if (!first) jw_raw(w, ",");
+            first = false;
+            jw_str(w, services[s]);
+            char tmp[24];
+            snprintf(tmp, sizeof(tmp), ":%u",
+                     mp_persona_service_port(p, services[s],
+                                             persona_default_port(services[s])));
+            jw_raw(w, tmp);
+        }
+        jw_raw(w, "}}");
+    }
+    jw_raw(w, "]");
 }
 
 /* ------------------------------------------------------------- dispatcher */
@@ -371,7 +522,42 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
         snprintf(result, sizeof(result), "\"sent\"");
     } else if (strcmp(cmd, "list") == 0) {
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
-        cmd_list(&rw);
+        cmd_list(&rw, k);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
+    } else if (strcmp(cmd, "schema") == 0) {
+        size_t offset = 0;
+        if (v[0]) {
+            char *end = NULL;
+            unsigned long parsed = strtoul(v, &end, 10);
+            if (!end || *end || parsed >= mp_cfg_count()) {
+                err = "invalid offset";
+                goto reply;
+            }
+            offset = (size_t)parsed;
+        }
+        jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
+        cmd_schema(&rw, k, offset);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
+    } else if (strcmp(cmd, "personas") == 0) {
+        jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
+        cmd_personas(&rw);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
+    } else if (strcmp(cmd, "preset") == 0) {
+        const mp_persona_t *p = mp_persona_find(k);
+        if (!p || mp_persona_apply_preset(p, v, src) != ESP_OK) {
+            err = "unknown persona or preset";
+            goto reply;
+        }
+        snprintf(result, sizeof(result), "\"ok (applies after reboot)\"");
     } else if (strcmp(cmd, "get") == 0) {
         mp_cfg_value_t val;
         if (!def || !mp_cfg_get(k, &val)) {
@@ -392,17 +578,9 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
             goto reply;
         }
         mp_cfg_value_t val = { 0 };
-        switch (def->type) {
-        case MP_CFG_T_STR:
-        case MP_CFG_T_IP:
-            strlcpy(val.u.str, v, sizeof(val.u.str));
-            break;
-        case MP_CFG_T_U32:
-            val.u.u32 = (uint32_t)strtoul(v, NULL, 10);
-            break;
-        case MP_CFG_T_BOOL:
-            val.u.b = strcmp(v, "true") == 0 || strcmp(v, "1") == 0;
-            break;
+        if (mp_cfg_parse(def, v, &val) != 0) {
+            err = "invalid value";
+            goto reply;
         }
         int r = mp_cfg_set(k, &val, src);
         if (r != 0) {

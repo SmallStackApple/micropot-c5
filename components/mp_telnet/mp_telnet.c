@@ -64,6 +64,24 @@ static void telnet_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     if (!b) {
         return;
     }
+    char banner[MP_CFG_STR_MAX + 1], login[MP_CFG_STR_MAX + 1];
+    char password[MP_CFG_STR_MAX + 1], prompt[MP_CFG_STR_MAX + 1];
+    mp_telnet_behavior_t effective = *b;
+    effective.banner = mp_persona_cfg_str(svc->persona, "tn.banner", b->banner,
+                                          banner, sizeof(banner));
+    effective.login_prompt = mp_persona_cfg_str(svc->persona, "tn.login",
+                                                b->login_prompt, login,
+                                                sizeof(login));
+    effective.password_prompt = mp_persona_cfg_str(svc->persona, "tn.pwprompt",
+                                                   b->password_prompt, password,
+                                                   sizeof(password));
+    effective.shell_prompt = mp_persona_cfg_str(svc->persona, "tn.prompt",
+                                                b->shell_prompt, prompt,
+                                                sizeof(prompt));
+    effective.max_retries = (uint8_t)mp_persona_cfg_u32(svc->persona,
+                                                        "tn.retries",
+                                                        b->max_retries);
+    b = &effective;
 
     mp_log_telnet_connect(sess);
 
@@ -132,7 +150,8 @@ static void telnet_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
         mp_send_str(conn, "\r\n");
 
         attempt++;
-        authed = mp_creds_match(b->creds, b->n_creds, user, pass);
+        authed = mp_persona_creds_match(svc->persona, b->creds, b->n_creds,
+                                        user, pass);
         mp_log_telnet_login(sess, user, pass, authed, attempt);
         if (authed) {
             break;

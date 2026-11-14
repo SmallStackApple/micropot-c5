@@ -73,7 +73,9 @@ static WOLFSSH_CTX *s_ctx;
  * ssh.preauth_max config key: tune it against the wolf_peak number the
  * perf event reports. */
 static const mp_cfg_key_t s_cfg_keys[] = {
-    { "ssh.preauth_max", MP_CFG_T_U32, { .u.u32 = 3 }, 1, 8, NULL, false, NULL, false },
+    { .key = "ssh.preauth_max", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 3 },
+      .u32_min = 1, .u32_max = 8, .group = "resources",
+      .description = "Global concurrent SSH key-exchange gate", .advanced = true },
 };
 static bool s_cfg_registered;
 static volatile int s_preauth;
@@ -83,6 +85,7 @@ static volatile int s_preauth;
 typedef struct {
     mp_conn_t *raw;                    /* transport connection */
     const mp_session_t *sess;
+    const mp_persona_t *persona;
     const mp_sshd_behavior_t *b;
     WOLFSSH *ssh;
     char user[64];
@@ -143,7 +146,8 @@ static int user_auth(byte type, WS_UserAuthData *data, void *vctx)
     memcpy(pass, data->sf.password.password, psz);
     pass[psz] = '\0';
 
-    bool ok = mp_creds_match(c->b->creds, c->b->n_creds, user, pass);
+    bool ok = mp_persona_creds_match(c->persona, c->b->creds, c->b->n_creds,
+                                     user, pass);
 
     mp_evt_t e;
     mp_evt_begin(&e, c->sess, "ssh", "ssh.auth_attempt");
@@ -264,6 +268,7 @@ static void sshd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     sshd_conn_t c = {
         .raw = conn,
         .sess = sess,
+        .persona = svc->persona,
         .b = b,
         .ssh = NULL,
     };
@@ -362,10 +367,14 @@ static esp_err_t sshd_start(mp_service_t *svc)
          * uploads still work, just at a calmer throughput. */
         wolfSSH_CTX_SetWindowPacketSize(s_ctx, 16384, 16384);
 
-        char proto_id[64];
-        snprintf(proto_id, sizeof(proto_id), "%s\r\n", b->banner);
+        char banner[MP_CFG_STR_MAX + 1];
+        const char *configured_banner = mp_persona_cfg_str(svc->persona,
+                                                           "ssh.banner", b->banner,
+                                                           banner, sizeof(banner));
+        char proto_id[MP_CFG_STR_MAX + 3];
+        snprintf(proto_id, sizeof(proto_id), "%s\r\n", configured_banner);
         /* ctx keeps the pointer: stash it in static storage per banner */
-        static char s_proto_id[64];
+        static char s_proto_id[MP_CFG_STR_MAX + 3];
         snprintf(s_proto_id, sizeof(s_proto_id), "%s", proto_id);
         wolfSSH_CTX_SetSshProtoIdStr(s_ctx, s_proto_id);
 

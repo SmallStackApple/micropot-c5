@@ -8,6 +8,8 @@
 
 #include "esp_log.h"
 
+#include "mp_cfg.h"
+#include "mp_persona_cfg.h"
 #include "mp_registry.h"
 #include "mp_vdev.h"
 #include "mp_wprof.h"
@@ -54,16 +56,6 @@ esp_err_t mp_registry_register(const mp_service_ops_t *ops, mp_bind_t bind)
     return ESP_OK;
 }
 
-static const catalog_t *catalog_find(const char *name)
-{
-    for (size_t i = 0; i < s_n_catalog; i++) {
-        if (strcmp(s_catalog[i].ops->name, name) == 0) {
-            return &s_catalog[i];
-        }
-    }
-    return NULL;
-}
-
 static esp_err_t brand_init_once(const mp_brand_t *brand)
 {
     for (size_t i = 0; i < s_n_inited_brands; i++) {
@@ -86,14 +78,9 @@ static esp_err_t brand_init_once(const mp_brand_t *brand)
 /* One instance: service ops × vdev. A failure skips the instance instead
  * of aborting the boot — a broken persona must not take the others down. */
 static void start_instance(const mp_vdev_t *vdev, const mp_persona_t *persona,
-                           const char *service_name)
+                           const catalog_t *cat)
 {
-    const catalog_t *cat = catalog_find(service_name);
-    if (!cat) {
-        ESP_LOGW(TAG, "persona '%s' wants unregistered service '%s'",
-                 persona->id, service_name);
-        return;
-    }
+    const char *service_name = cat->ops->name;
     if (s_n_instances >= MP_MAX_INSTANCES) {
         ESP_LOGE(TAG, "instance pool exhausted");
         return;
@@ -109,13 +96,23 @@ static void start_instance(const mp_vdev_t *vdev, const mp_persona_t *persona,
         return;
     }
 
+    uint16_t port = mp_persona_service_port(persona, service_name, cat->port);
+    for (size_t i = 0; i < s_n_instances; i++) {
+        if (s_instances[i].bind.vaddr == vdev->vaddr &&
+            s_instances[i].bind.port == port) {
+            ESP_LOGE(TAG, "persona '%s': %s port %u conflicts with %s",
+                     persona->id, service_name, port, s_instances[i].ops->name);
+            return;
+        }
+    }
+
     mp_service_t *svc = &s_instances[s_n_instances];
     memset(svc, 0, sizeof(*svc));
     svc->ops = cat->ops;
     svc->persona = persona;
     svc->brand = brand;
     svc->bind.vaddr = vdev->vaddr;
-    svc->bind.port = cat->port;
+    svc->bind.port = port;
     svc->bind.if_name = vdev->vaddr == 0 && s_primary_if[0] ? s_primary_if : NULL;
 
     esp_err_t err = svc->ops->start(svc);
@@ -140,8 +137,12 @@ esp_err_t mp_registry_start_all(void)
         if (!persona) {
             continue;
         }
-        for (uint8_t i = 0; i < persona->n_services; i++) {
-            start_instance(vdev, persona, persona->services[i]);
+        /* Walk the catalog rather than only the static list so the full
+         * preset and per-service overrides can enable supported services. */
+        for (size_t i = 0; i < s_n_catalog; i++) {
+            if (mp_persona_service_enabled(persona, s_catalog[i].ops->name)) {
+                start_instance(vdev, persona, &s_catalog[i]);
+            }
         }
     }
     return ESP_OK;
@@ -160,10 +161,15 @@ void mp_registry_stop_all(void)
 
 const mp_xport_backend_t *mp_service_xport(const mp_service_t *svc)
 {
-    if (!svc || !svc->persona || !svc->persona->wire) {
+    if (!svc || !svc->persona) {
         return NULL; /* active default backend */
     }
-    const mp_wprof_t *wp = mp_wprof_find(svc->persona->wire);
+    char wire_buf[MP_CFG_STR_MAX + 1];
+    const char *wire = mp_persona_wire(svc->persona, wire_buf, sizeof(wire_buf));
+    if (!wire || !wire[0]) {
+        return NULL;
+    }
+    const mp_wprof_t *wp = mp_wprof_find(wire);
     return wp ? wp->xport : NULL;
 }
 

@@ -10,6 +10,7 @@
 
 #include "mp_s419_params.h"
 #include "mp_xport.h"
+#include "s419_isn.h"
 
 /* -------------------------------------------------------------------------
  * mp_stack419 internals.
@@ -59,10 +60,17 @@ typedef enum {
 } s419_state_t;
 
 typedef struct {
+    const mp_s419_params_t *par;
+    s419_isn_state_t        isn;
+    uint16_t                icmp_ipid;
+} s419_fp_ctx_t;
+
+typedef struct {
     uint32_t          vaddr;   /* lwIP word; 0 = primary (wildcard) */
     uint16_t          port;    /* host byte order */
     const char       *name;
     const char       *persona; /* persona id stamped on sessions, or NULL */
+    s419_fp_ctx_t    *fp;      /* per-vdev parameters, ISN and IP-ID state */
     /* NULL or an ACL over the peer address (lwIP word); false = silently
      * drop the SYN, the port reads as filtered (iptables DROP realism) */
     bool             (*allow)(uint32_t src_ip);
@@ -133,15 +141,22 @@ typedef struct s419_tcb {
     uint16_t  tx_len;         /* bytes from snd_una to the app write end */
 
     const s419_listener_t *listener;
+    s419_fp_ctx_t        *fp;      /* actual destination vdev, incl. PASV */
     struct mp_conn      *conn; /* NULL until the handshake completes */
 } s419_tcb;
 
 /* ---- s419_core.c ---- */
 extern const mp_s419_params_t *s419_par;
 
+static inline const mp_s419_params_t *s419_tcb_par(const s419_tcb *tcb)
+{
+    return tcb && tcb->fp ? tcb->fp->par : s419_par;
+}
+
 void      s419_core_init(const mp_s419_params_t *params);
 uint32_t  s419_our_ip(void);                  /* nbo, 0 when unknown */
-uint16_t  s419_icmp_ipid(void);               /* incrementing counter */
+uint16_t  s419_icmp_ipid(s419_fp_ctx_t *fp);  /* per-vdev incrementing counter */
+s419_fp_ctx_t *s419_fp_for_ip(uint32_t vaddr); /* lwIP word order */
 void      s419_output(const uint8_t *pkt, size_t len, uint32_t dst_nbo);
 s419_tcb *s419_tcb_alloc(void);
 void      s419_tcb_link(s419_tcb *tcb);
@@ -180,7 +195,8 @@ void s419_tcp_new_syn(const s419_listener_t *lst,
                       const uint8_t *tcp_hdr, size_t tcp_len);
 void s419_tcp_input(s419_tcb *tcb, const uint8_t *tcp_hdr, size_t tcp_len,
                     uint32_t ip_src, uint32_t ip_dst);
-void s419_tcp_closed_reset(uint32_t lip, uint32_t rip,
+void s419_tcp_closed_reset(const mp_s419_params_t *par,
+                           uint32_t lip, uint32_t rip,
                            uint16_t lport, uint16_t rport,
                            const uint8_t *tcp_hdr, size_t tcp_len);
 void s419_tcp_active_reset(s419_tcb *tcb);

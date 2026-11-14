@@ -22,7 +22,7 @@ extern "C" {
 
 #define MP_CFG_KEY_MAX  15 /* NVS namespace key limit */
 #define MP_CFG_STR_MAX  63
-#define MP_CFG_MAX_KEYS 80
+#define MP_CFG_MAX_KEYS 256
 
 typedef enum {
     MP_CFG_T_STR = 0,
@@ -30,6 +30,12 @@ typedef enum {
     MP_CFG_T_BOOL,
     MP_CFG_T_IP, /* stored as a dotted-quad string, syntax-validated */
 } mp_cfg_type_t;
+
+typedef enum {
+    MP_CFG_SCOPE_GLOBAL = 0,
+    MP_CFG_SCOPE_PERSONA,
+    MP_CFG_SCOPE_FINGERPRINT,
+} mp_cfg_scope_t;
 
 typedef struct {
     union {
@@ -52,6 +58,17 @@ typedef struct {
     void        (*on_change)(const char *key);
     /* value only takes effect after a reboot (listener rebind, WiFi) */
     bool          needs_reboot;
+
+    /* Optional self-description used by schema clients. These fields are at
+     * the end so existing positional initializers keep their meaning. */
+    mp_cfg_scope_t scope;
+    const char  *scope_id;  /* persona/profile id for scoped keys */
+    const char  *group;
+    const char  *description;
+    const char  *unit;
+    const char *const *options; /* NULL-terminated string choices, or NULL */
+    bool          advanced;
+    bool          dangerous;
 } mp_cfg_key_t;
 
 /* Storage backend: return 1 value found, 0 not found, <0 error. */
@@ -97,6 +114,14 @@ bool               mp_cfg_is_overridden(const char *key);
 
 void mp_cfg_value_str(mp_cfg_type_t t, const mp_cfg_value_t *v,
                       char *out, size_t cap);
+
+/* Strict text conversion shared by serial and network management. Accepts
+ * decimal u32, true/false, 1/0, yes/no and on/off. Unlike strtoul wrappers,
+ * rejects trailing garbage, overflow and overlong strings. */
+int mp_cfg_parse(const mp_cfg_key_t *def, const char *text,
+                 mp_cfg_value_t *out);
+const char *mp_cfg_type_str(mp_cfg_type_t t);
+const char *mp_cfg_scope_str(mp_cfg_scope_t scope);
 
 #ifdef __cplusplus
 }

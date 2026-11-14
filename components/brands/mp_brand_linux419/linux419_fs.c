@@ -9,6 +9,7 @@
 #include "mp_crypt.h"
 #include "mp_linuxfs.h"
 #include "mp_linuxsh.h"
+#include "mp_persona_cfg.h"
 
 /* /etc/passwd: root + the usual system accounts + one human admin. */
 static const char s_passwd[] =
@@ -51,18 +52,40 @@ static const char s_group[] =
 #define SHADOW_SALT_ROOT  "dQw4w9WgXcQ"
 #define SHADOW_SALT_ADMIN "g1v3y0uup"
 
+static char s_hostname[MP_CFG_STR_MAX + 2] = "linux\n";
+static char s_hosts[256] =
+    "127.0.0.1\tlocalhost\n"
+    "127.0.1.1\tlinux\n"
+    "\n"
+    "::1\tlocalhost ip6-localhost ip6-loopback\n"
+    "ff02::1\tip6-allnodes\n"
+    "ff02::2\tip6-allrouters\n";
 static char s_shadow[1024];
 
 void mp_linux419_shadow_rebuild(void)
 {
-    char root_pw[MP_CFG_STR_MAX + 1], admin_pw[MP_CFG_STR_MAX + 1];
-    mp_cfg_str("cred.root", root_pw, sizeof(root_pw));
-    mp_cfg_str("cred.admin", admin_pw, sizeof(admin_pw));
+    char root_buf[MP_CFG_STR_MAX + 1], admin_buf[MP_CFG_STR_MAX + 1];
+    const mp_persona_t *persona = mp_persona_find("linux-419");
+    char host_buf[MP_CFG_STR_MAX + 1];
+    const char *hostname = mp_persona_hostname(persona, host_buf, sizeof(host_buf));
+    const char *host = hostname ? hostname : "linux";
+    snprintf(s_hostname, sizeof(s_hostname), "%s\n", host);
+    snprintf(s_hosts, sizeof(s_hosts),
+             "127.0.0.1\tlocalhost\n"
+             "127.0.1.1\t%s\n"
+             "\n"
+             "::1\tlocalhost ip6-localhost ip6-loopback\n"
+             "ff02::1\tip6-allnodes\n"
+             "ff02::2\tip6-allrouters\n", host);
+    const char *root_pw = mp_persona_credential(persona, "root", "toor",
+                                                root_buf, sizeof(root_buf));
+    const char *admin_pw = mp_persona_credential(persona, "admin", "admin",
+                                                 admin_buf, sizeof(admin_buf));
     if (!root_pw[0]) {
-        snprintf(root_pw, sizeof(root_pw), "toor");
+        root_pw = "toor";
     }
     if (!admin_pw[0]) {
-        snprintf(admin_pw, sizeof(admin_pw), "admin");
+        admin_pw = "admin";
     }
     char root_h[120], admin_h[120];
     mp_crypt_sha512(root_pw, SHADOW_SALT_ROOT, root_h, sizeof(root_h));
@@ -86,16 +109,6 @@ void mp_linux419_shadow_rebuild(void)
              "admin:%s:18345:0:99999:7:::\n",
              root_h, admin_h);
 }
-
-static const char s_hostname[] = "linux\n";
-
-static const char s_hosts[] =
-    "127.0.0.1\tlocalhost\n"
-    "127.0.1.1\tlinux\n"
-    "\n"
-    "::1\tlocalhost ip6-localhost ip6-loopback\n"
-    "ff02::1\tip6-allnodes\n"
-    "ff02::2\tip6-allrouters\n";
 
 static const char s_issue[] = "Linux 4.19 \\n \\l\n";
 

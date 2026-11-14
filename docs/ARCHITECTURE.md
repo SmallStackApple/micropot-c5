@@ -50,9 +50,9 @@ Two invariants keep the system extensible:
 
 | Path | Responsibility |
 |------|----------------|
-| `components/mp_core` | service registry, `mp_xport` transport abstraction + lwIP backend, global session budget, persona/brand/wire registries, virtual devices, alias input diversion and UDP listener |
-| `components/mp_stack419` | Linux 4.19 TCP/IP behaviour engine: raw-PCB intercept, ISN/options/resets/ICMP per v4.19 sources, mini TCP session machine, `s419` xport backend |
-| `components/mp_cfg` | validated runtime configuration and NVS persistence |
+| `components/mp_core` | service registry, `mp_xport` transport abstraction + lwIP backend, global session budget, persona overlays/presets, brand/wire registries, virtual devices, alias input diversion and UDP listener |
+| `components/mp_stack419` | Linux 4.19 TCP/IP behaviour engine: raw-PCB intercept, per-persona parameters, per-vdev ISN/IP-ID state, mini TCP session machine, `s419` xport backend |
+| `components/mp_cfg` | typed/validated runtime configuration, self-describing schema metadata and NVS persistence |
 | `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
 | `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, UDP/TCP transport, NVS boot counter |
 | `components/mp_perf` | serial health line and structured runtime resource events |
@@ -117,15 +117,17 @@ persona. Event names and operational fields are listed in
 ## Boot sequence (`main/micropot_main.c`)
 
 1. Initialise NVS and `mp_cfg`, then register management configuration keys.
-2. Register brands and wire profiles; resolve the runtime/Kconfig primary
-   persona and load the virtual-device table.
+2. Register brands and wire profiles; register persona overlays, resolve the
+   runtime/Kconfig primary persona and load the virtual-device table.
 3. Resolve the primary brand, then call `mp_net_init()` to apply its OUI and
    persona hostname and bring up WiFi and/or W5500 before any socket exists.
    Bind primary listeners to the default interface unless scope is `both`.
 4. Install `mp_vif` alias input handling on the default netif and initialise `mp_log` (boot
    counter, queue and logger task).
-5. Initialise every referenced wire profile, select the primary transport
-   backend and register service-port configuration and service operations.
+5. Resolve per-persona stack419 parameters, initialise every referenced wire
+   profile, select the primary transport backend and register service-port
+   configuration and service operations. Each vdev receives independent
+   fingerprint runtime state before listeners start.
 6. Wait for the primary IP, emit `net.up`, start matching service instances
    and emit `svc` events.
 7. Start the dedicated management service and serial CLI; emit virtual-device

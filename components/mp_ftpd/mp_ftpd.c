@@ -83,7 +83,8 @@ static void cmd_pass(ftp_t *f, const char *arg)
 {
     const char *pass = arg ? arg : "";
     bool ok = f->has_user &&
-              mp_creds_match(f->b->creds, f->b->n_creds, f->user, pass);
+              mp_persona_creds_match(f->persona, f->b->creds, f->b->n_creds,
+                                     f->user, pass);
 
     mp_evt_t e;
     mp_evt_begin(&e, f->sess, "ftp", "ftp.login_attempt");
@@ -366,10 +367,21 @@ static void ftpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     if (!b) {
         return;
     }
+    char version[MP_CFG_STR_MAX + 1];
+    mp_ftpd_behavior_t effective = *b;
+    effective.version = mp_persona_cfg_str(svc->persona, "ftp.version", b->version,
+                                           version, sizeof(version));
+    effective.max_clients = (uint8_t)mp_persona_cfg_u32(svc->persona,
+                                                        "ftp.maxcli",
+                                                        b->max_clients);
+    effective.max_per_ip = (uint8_t)mp_persona_cfg_u32(svc->persona,
+                                                       "ftp.maxip",
+                                                       b->max_per_ip);
+    b = &effective;
 
     /* CVE-2021-30047: past the connection limits vsftpd answers 421
      * (prelogin.c check_limits, verbatim strings) */
-    switch (mp_ftpd_limit_admit(b, sess->src_ip)) {
+    switch (mp_ftpd_limit_admit(svc->persona, b, sess->src_ip)) {
     case 1:
         mp_send_str(conn, "421 There are too many connected users, "
                           "please try later.\r\n");
@@ -385,6 +397,7 @@ static void ftpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     ftp_t f = {
         .conn = conn,
         .sess = sess,
+        .persona = svc->persona,
         .b = b,
         .cwd = "/",
         .pasv = -1,
@@ -409,7 +422,7 @@ static void ftpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
         }
     }
     mp_ftpd_pasv_finish(&f);
-    mp_ftpd_limit_release(sess->src_ip);
+    mp_ftpd_limit_release(svc->persona, sess->src_ip);
 }
 
 /* ------------------------------------------------------------- lifecycle */

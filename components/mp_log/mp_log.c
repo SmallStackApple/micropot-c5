@@ -61,16 +61,30 @@ static uint32_t      s_dropped;
 #endif
 
 static const mp_cfg_key_t s_cfg_keys[] = {
-    { "log.host", MP_CFG_T_IP,  { .u.str = CONFIG_MICROPOT_LOG_HOST }, 0, 0, NULL, false, NULL, true },
-    { "log.port", MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_LOG_PORT }, 1, 65535, NULL, false, NULL, true },
-    { "log.tcp",  MP_CFG_T_BOOL,{ .u.b = MP_CFG_DEFAULT_TCP }, 0, 0, NULL, false, NULL, true },
-    { "log.console", MP_CFG_T_BOOL, { .u.b = MP_CFG_DEFAULT_CONSOLE }, 0, 0, NULL, false, NULL, false },
+    { .key = "log.host", .type = MP_CFG_T_IP,
+      .dflt = { .u.str = CONFIG_MICROPOT_LOG_HOST }, .needs_reboot = true,
+      .group = "logging", .description = "Collector IPv4 address" },
+    { .key = "log.port", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = CONFIG_MICROPOT_LOG_PORT },
+      .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+      .group = "logging", .description = "Collector port", .unit = "port" },
+    { .key = "log.tcp", .type = MP_CFG_T_BOOL,
+      .dflt = { .u.b = MP_CFG_DEFAULT_TCP }, .needs_reboot = true,
+      .group = "logging", .description = "Use reliable TCP collection" },
+    { .key = "log.console", .type = MP_CFG_T_BOOL,
+      .dflt = { .u.b = MP_CFG_DEFAULT_CONSOLE }, .group = "logging",
+      .description = "Echo events to serial (blocks under load)", .dangerous = true },
     /* event queue depth; past it producers drop (counted in logdrop).
      * ~460 B PSRAM per slot. */
-    { "log.queue", MP_CFG_T_U32, { .u.u32 = MP_LOG_QUEUE_LEN }, 8, 128, NULL, false, NULL, true },
+    { .key = "log.queue", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = MP_LOG_QUEUE_LEN }, .u32_min = 8, .u32_max = 128,
+      .needs_reboot = true, .group = "logging",
+      .description = "Bounded event queue length", .advanced = true },
     /* SPIFFS spillover ring: offline events persist across reboots and
      * replay when the collector returns. false = volatile-only. */
-    { "log.ring", MP_CFG_T_BOOL, { .u.b = true }, 0, 0, NULL, false, NULL, true },
+    { .key = "log.ring", .type = MP_CFG_T_BOOL,
+      .dflt = { .u.b = true }, .needs_reboot = true, .group = "logging",
+      .description = "Enable SPIFFS outage spillover", .advanced = true },
 };
 
 /* -------------------------------------------------------------- transport */

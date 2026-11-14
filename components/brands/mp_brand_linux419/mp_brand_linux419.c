@@ -55,8 +55,12 @@ static void on_cred_change(const char *key)
 }
 
 static const mp_cfg_key_t s_cred_keys[] = {
-    { "cred.root",  MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, true, on_cred_change, false },
-    { "cred.admin", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, true, on_cred_change, false },
+    { .key = "cred.root", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+      .secret = true, .on_change = on_cred_change, .group = "credentials",
+      .description = "Legacy global root password override", .dangerous = true },
+    { .key = "cred.admin", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+      .secret = true, .on_change = on_cred_change, .group = "credentials",
+      .description = "Legacy global admin password override", .dangerous = true },
 };
 
 /* ------------------------------------------------------------- HTTP pages */

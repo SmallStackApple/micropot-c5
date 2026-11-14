@@ -98,6 +98,28 @@ int main(void)
     CHECK(len == S419_IP_HLEN + S419_TCP_HLEN + 8);
     CHECK(tcp_residual(pkt, len - S419_IP_HLEN) == 0xffff);
 
+    /* A second profile must shape every visible SYN-ACK field independently;
+     * packet builders must never consult a global active profile. */
+    mp_s419_params_t other = PAR;
+    other.ttl = 32;
+    other.tcp_df = false;
+    other.tcp_ipid_zero = false;
+    other.mss = 1380;
+    other.rcv_wnd = 17520;
+    other.wscale = 5;
+    other.sack_perm = false;
+    other.ecn_mode = 0;
+    len = s419_build_synack(pkt, &other, 0x0a000001, 0x0a000002,
+                            0x1600, 0x5000, 100, 200, false, true, true);
+    CHECK(pkt[8] == 32);
+    CHECK((pkt[6] & 0x40) == 0);
+    CHECK(rd16(pkt + 4) == 1);
+    CHECK(rd16(pkt + S419_IP_HLEN + 14) == 17520);
+    CHECK(pkt[S419_IP_HLEN + S419_TCP_HLEN + 2] == 0x05);
+    CHECK(pkt[S419_IP_HLEN + S419_TCP_HLEN + 3] == 0x64);
+    CHECK(len == S419_IP_HLEN + S419_TCP_HLEN + 8); /* MSS + NW5, no SACK */
+    CHECK(tcp_residual(pkt, len - S419_IP_HLEN) == 0xffff);
+
     /* ---- ICMP echo reply: checksum + id/seq preserved ---- */
     uint8_t req[S419_IP_HLEN + 8 + 4];
     memset(req, 0, sizeof(req));

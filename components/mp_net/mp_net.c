@@ -43,6 +43,9 @@ static bool valid_scope(const mp_cfg_value_t *v)
     return strcmp(v->u.str, "default") == 0 || strcmp(v->u.str, "both") == 0;
 }
 
+static const char *const s_default_options[] = { "wifi", "w5500", NULL };
+static const char *const s_scope_options[] = { "default", "both", NULL };
+
 static net_state_t *state_for_netif(esp_netif_t *netif)
 {
     for (int i = 0; i < MP_NET_IF_COUNT; i++) {
@@ -242,16 +245,38 @@ esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
 #define SCOPE_DEFAULT "default"
 #endif
     static const mp_cfg_key_t keys[] = {
-        { "net.wifi_on", MP_CFG_T_BOOL, { .u.b = WIFI_DEFAULT }, 0, 0, NULL, false, NULL, true },
-        { "net.eth_on", MP_CFG_T_BOOL, { .u.b = ETH_DEFAULT }, 0, 0, NULL, false, NULL, true },
-        { "net.default", MP_CFG_T_STR, { .u.str = DEFAULT_NAME }, 0, 0, valid_default, false, NULL, true },
-        { "net.scope", MP_CFG_T_STR, { .u.str = SCOPE_DEFAULT }, 0, 0, valid_scope, false, NULL, true },
+        { .key = "net.wifi_on", .type = MP_CFG_T_BOOL,
+          .dflt = { .u.b = WIFI_DEFAULT }, .needs_reboot = true,
+          .group = "network", .description = "Enable compiled WiFi support",
+          .dangerous = true },
+        { .key = "net.eth_on", .type = MP_CFG_T_BOOL,
+          .dflt = { .u.b = ETH_DEFAULT }, .needs_reboot = true,
+          .group = "network", .description = "Enable compiled W5500 support",
+          .dangerous = true },
+        { .key = "net.default", .type = MP_CFG_T_STR,
+          .dflt = { .u.str = DEFAULT_NAME }, .validate = valid_default,
+          .needs_reboot = true, .group = "network",
+          .description = "Default route and alias carrier",
+          .options = s_default_options, .dangerous = true },
+        { .key = "net.scope", .type = MP_CFG_T_STR,
+          .dflt = { .u.str = SCOPE_DEFAULT }, .validate = valid_scope,
+          .needs_reboot = true, .group = "network",
+          .description = "Primary service interface scope",
+          .options = s_scope_options, .dangerous = true },
         /* Full per-interface overrides. Empty = legacy net.mac on the
          * default interface, otherwise brand OUI + factory tail. */
-        { "net.wifi_mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
-        { "net.eth_mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
-        { "net.mac", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
-        { "net.hostname", MP_CFG_T_STR, { .u.str = "" }, 0, 0, NULL, false, NULL, true },
+        { .key = "net.wifi_mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+          .needs_reboot = true, .group = "network",
+          .description = "WiFi MAC override (empty = automatic)", .dangerous = true },
+        { .key = "net.eth_mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+          .needs_reboot = true, .group = "network",
+          .description = "W5500 MAC override (empty = automatic)", .dangerous = true },
+        { .key = "net.mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+          .needs_reboot = true, .group = "network",
+          .description = "Legacy default-interface MAC override", .dangerous = true },
+        { .key = "net.hostname", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+          .needs_reboot = true, .group = "network",
+          .description = "Global DHCP hostname override" },
     };
     if (mp_cfg_register(keys, sizeof(keys) / sizeof(keys[0])) != 0) {
         return ESP_FAIL;

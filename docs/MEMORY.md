@@ -26,7 +26,11 @@ idf.py size
 
 These figures are a phase-1 reference, not a current firmware measurement.
 Run `idf.py size` after dependency or memory-layout changes and update the
-table deliberately rather than treating it as a live budget.
+table deliberately rather than treating it as a live budget. The expanded
+`MP_CFG_MAX_KEYS = 256` registry reserves static RAM for the maximum number of
+keys, not only registered keys; persona/fingerprint metadata therefore needs a
+fresh build-size check. Per-vdev fingerprint contexts add only parameters,
+ISN state and counters; TCB/ring budgets remain global.
 
 | Region | Used | Total | Free |
 |--------|------|-------|------|
@@ -34,6 +38,16 @@ table deliberately rather than treating it as a live budget.
 | HP SRAM (`.text`+`.data`+`.bss`) | ~138 KB | 320 KB | ~182 KB |
 | LP SRAM | 24 B | 16 KB | — |
 | PSRAM | s419 session rings | 8 MB | ~all |
+
+Current host ESP-IDF 6.1 build with the expanded persona/fingerprint registry
+(`build`, ESP32-C5, local sdkconfig):
+
+| Measurement | Used | Remaining |
+|---|---:|---:|
+| HP SRAM | 209,695 B / 320,928 B | 111,233 B |
+| LP SRAM | 24 B / 16,384 B | 16,360 B |
+| Flash sections reported by `idf.py size` | 1,378,656 B | — |
+| Application binary / 3 MiB partition | 0x16ed00 | 0x191300 (52%) |
 
 ## Dynamic allocations
 

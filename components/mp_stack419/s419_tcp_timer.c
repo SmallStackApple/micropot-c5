@@ -31,11 +31,11 @@ static void retransmit(s419_tcb *tcb)
             /* tcp_retransmit_skb: resend from snd_una, one MSS */
             uint32_t n = una_data > tcb->peer_mss ? tcb->peer_mss : una_data;
             uint8_t pkt[S419_IP_HLEN + S419_TCP_HLEN + 1460];
-            size_t tcp_len = s419_build_tcp(pkt, s419_par, tcb->lip, tcb->rip,
+            size_t tcp_len = s419_build_tcp(pkt, s419_tcb_par(tcb), tcb->lip, tcb->rip,
                                             tcb->lport, tcb->rport,
                                             tcb->snd_una, tcb->rcv_nxt,
                                             S419_ACK | S419_PSH,
-                                            s419_par->rcv_wnd, NULL, n);
+                                            s419_tcb_par(tcb)->rcv_wnd, NULL, n);
             portENTER_CRITICAL(&tcb->lock);
             memcpy(pkt + tcp_len - n, tcb->txbuf, n);
             portEXIT_CRITICAL(&tcb->lock);
@@ -45,13 +45,13 @@ static void retransmit(s419_tcb *tcb)
             tcb->meas_ok = false; /* Karn: no RTT sample off retransmits */
         } else if (tcb->fin_sent && !tcb->fin_acked) {
             s419_tcp_send_raw(tcb, tcb->snd_nxt - 1, tcb->rcv_nxt,
-                              S419_FIN | S419_ACK, s419_par->rcv_wnd, NULL, 0);
+                              S419_FIN | S419_ACK, s419_tcb_par(tcb)->rcv_wnd, NULL, 0);
             tcb->meas_ok = false;
         }
     }
 
-    tcb->rto_ms = tcb->rto_ms * 2 > s419_par->rto_max_ms
-                      ? s419_par->rto_max_ms : tcb->rto_ms * 2;
+    tcb->rto_ms = tcb->rto_ms * 2 > s419_tcb_par(tcb)->rto_max_ms
+                      ? s419_tcb_par(tcb)->rto_max_ms : tcb->rto_ms * 2;
     tcb->rto_due_ms = now + tcb->rto_ms;
 }
 
@@ -82,8 +82,8 @@ void s419_tcp_tick(void)
         if (!gone && tcb->rto_armed && now >= tcb->rto_due_ms && !tcb->dead) {
             tcb->retries++;
             uint8_t max = tcb->state == S419_S_SYN_RECV
-                              ? s419_par->synack_retries
-                              : s419_par->data_retries;
+                              ? s419_tcb_par(tcb)->synack_retries
+                              : s419_tcb_par(tcb)->data_retries;
             if (tcb->retries > max) {
                 /* tcp_write_timeout: give up silently (ETIMEDOUT) */
                 gone = s419_tcp_kill(tcb);

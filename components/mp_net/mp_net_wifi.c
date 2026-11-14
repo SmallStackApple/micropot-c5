@@ -73,8 +73,13 @@ static void on_wifi_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 esp_err_t mp_net_wifi_start(const uint8_t mac_oui[3], const char *hostname)
 {
     static const mp_cfg_key_t keys[] = {
-        { "wifi.ssid", MP_CFG_T_STR, { .u.str = CONFIG_MICROPOT_WIFI_SSID }, 0, 0, NULL, false, NULL, true },
-        { "wifi.pass", MP_CFG_T_STR, { .u.str = CONFIG_MICROPOT_WIFI_PASSWORD }, 0, 0, NULL, true, NULL, true },
+        { .key = "wifi.ssid", .type = MP_CFG_T_STR,
+          .dflt = { .u.str = CONFIG_MICROPOT_WIFI_SSID }, .needs_reboot = true,
+          .group = "network", .description = "WiFi station SSID", .dangerous = true },
+        { .key = "wifi.pass", .type = MP_CFG_T_STR,
+          .dflt = { .u.str = CONFIG_MICROPOT_WIFI_PASSWORD }, .secret = true,
+          .needs_reboot = true, .group = "network",
+          .description = "WiFi station password", .dangerous = true },
     };
     if (mp_cfg_register(keys, sizeof(keys) / sizeof(keys[0])) != 0) {
         return ESP_FAIL;

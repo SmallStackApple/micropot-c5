@@ -19,6 +19,7 @@
 #include "mp_linuxsh.h"
 #include "mp_linuxsh_internal.h"
 #include "mp_log.h"
+#include "mp_persona_cfg.h"
 
 #define SHELL_TIMEOUT_MS 120000
 
@@ -205,10 +206,18 @@ const char *mp_linuxsh_shell(mp_conn_t *conn, const mp_session_t *sess,
                              const void *ctx, const char *user,
                              const char *proto)
 {
+    const mp_linuxsh_config_t *base = (const mp_linuxsh_config_t *)ctx;
+    mp_linuxsh_config_t effective = *base;
+    char hostname[MP_CFG_STR_MAX + 1];
+    const mp_persona_t *persona = mp_persona_find(sess ? sess->persona : NULL);
+    effective.hostname = mp_persona_hostname(persona, hostname, sizeof(hostname));
+    if (!effective.hostname) {
+        effective.hostname = base->hostname;
+    }
     sh_t sh = {
         .conn = conn,
         .sess = sess,
-        .cfg = (const mp_linuxsh_config_t *)ctx,
+        .cfg = &effective,
         .cwd = "/root",
         .user = user && *user ? user : "root",
         .proto = proto && *proto ? proto : "telnet",

@@ -102,11 +102,20 @@ static void audit_spy(const char *key, const char *oldv, const char *newv,
 
 /* ------------------------------------------------------------ key fixture */
 
+static const char *const s_modes[] = { "default", "both", NULL };
+
 static const mp_cfg_key_t s_keys[] = {
     { "log.host", MP_CFG_T_IP,  { .u.str = "192.168.1.10" }, 0, 0, NULL, false, NULL, false },
     { "log.port", MP_CFG_T_U32, { .u.u32 = 9999 }, 1, 65535, NULL, false, NULL, false },
     { "log.tcp",  MP_CFG_T_BOOL,{ .u.b = false }, 0, 0, NULL, false, NULL, false },
     { "ctl.psk",  MP_CFG_T_STR, { .u.str = "change-me" }, 0, 0, NULL, true, NULL, false },
+    {
+        .key = "net.scope", .type = MP_CFG_T_STR,
+        .dflt = { .u.str = "default" }, .options = s_modes,
+        .scope = MP_CFG_SCOPE_PERSONA, .scope_id = "test-persona",
+        .group = "network", .description = "Service scope",
+        .advanced = true,
+    },
 };
 
 static void reset_fixture(void)
@@ -232,6 +241,40 @@ static void test_unset_all(void)
     CHECK(mp_cfg_u32("log.port", 0) == 9999);
 }
 
+static void test_strict_parse_and_metadata(void)
+{
+    mp_cfg_value_t v;
+    const mp_cfg_key_t *port = mp_cfg_at(1);
+    const mp_cfg_key_t *tcp = mp_cfg_at(2);
+    const mp_cfg_key_t *host = mp_cfg_at(0);
+    const mp_cfg_key_t *scope = mp_cfg_at(4);
+
+    CHECK(mp_cfg_parse(port, "443", &v) == 0 && v.u.u32 == 443);
+    CHECK(mp_cfg_parse(port, "443junk", &v) == -2);
+    CHECK(mp_cfg_parse(port, "-1", &v) == -2);
+    CHECK(mp_cfg_parse(port, "4294967296", &v) == -2);
+    CHECK(mp_cfg_parse(port, " 443", &v) == -2);
+    CHECK(mp_cfg_parse(port, "", &v) == -2);
+    CHECK(mp_cfg_parse(tcp, "yes", &v) == 0 && v.u.b);
+    CHECK(mp_cfg_parse(tcp, "off", &v) == 0 && !v.u.b);
+    CHECK(mp_cfg_parse(tcp, "maybe", &v) == -2);
+    CHECK(mp_cfg_parse(host, "999.1.1.1", &v) == -2);
+
+    CHECK(mp_cfg_parse(scope, "both", &v) == 0);
+    CHECK(mp_cfg_parse(scope, "everything", &v) == -2);
+    CHECK(scope->scope == MP_CFG_SCOPE_PERSONA);
+    CHECK_STR(scope->scope_id, "test-persona");
+    CHECK_STR(scope->group, "network");
+    CHECK(scope->advanced && !scope->dangerous);
+    CHECK_STR(mp_cfg_type_str(MP_CFG_T_U32), "u32");
+    CHECK_STR(mp_cfg_scope_str(MP_CFG_SCOPE_PERSONA), "persona");
+
+    char long_value[MP_CFG_STR_MAX + 2];
+    memset(long_value, 'x', sizeof(long_value) - 1);
+    long_value[sizeof(long_value) - 1] = '\0';
+    CHECK(mp_cfg_parse(mp_cfg_at(3), long_value, &v) == -2);
+}
+
 static void test_registry_guards(void)
 {
     /* duplicate key rejected */
@@ -262,15 +305,16 @@ int main(void)
     mp_cfg_use_storage(&s_ram_store);
     mp_cfg_set_audit_hook(audit_spy);
     CHECK(mp_cfg_register(s_keys, sizeof(s_keys) / sizeof(s_keys[0])) == 0);
-    CHECK(mp_cfg_count() == 4);
+    CHECK(mp_cfg_count() == 5);
     CHECK(mp_cfg_at(0) != NULL && strcmp(mp_cfg_at(0)->key, "log.host") == 0);
-    CHECK(mp_cfg_at(4) == NULL);
+    CHECK(mp_cfg_at(5) == NULL);
 
     reset_fixture(); test_defaults_when_storage_empty();
     reset_fixture(); test_set_get_roundtrip();
     reset_fixture(); test_unset_reverts_to_default();
     reset_fixture(); test_validation();
     reset_fixture(); test_secret_redaction();
+    reset_fixture(); test_strict_parse_and_metadata();
     reset_fixture(); test_unset_all();
     reset_fixture(); test_registry_guards();
     TEST_SUMMARY("test_cfg");

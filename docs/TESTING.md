@@ -7,8 +7,9 @@ concurrent on-device memory use.
 ## Host unit tests
 
 The host suite compiles pure component sources directly with ESP/lwIP stubs.
-It currently covers configuration, credential hashing, event building, HTTP
-form parsing, line editing (including echo/IAC) and stack419 packet helpers.
+It currently covers configuration and strict parsing, persona presets and
+fingerprint overrides, credential hashing, event building, HTTP form parsing,
+line editing (including echo/IAC) and stack419 packet helpers.
 
 ```sh
 make -C test/host
@@ -26,8 +27,16 @@ The tests require GCC, GNU make, POSIX sockets and OpenSSL. On Debian/Ubuntu:
 sudo apt install build-essential libssl-dev make
 ```
 
-Native Windows is not supported for this suite; use WSL2. See
-[`BUILD-WINDOWS.md`](BUILD-WINDOWS.md#6-host-unit-tests-wsl2) for setup.
+Native Windows is not supported for the complete suite. To avoid running a
+WSL2 VM, use the local ESP-IDF Docker image instead:
+
+```powershell
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host clean
+```
+
+WSL2 remains an alternative; see
+[`BUILD-WINDOWS.md`](BUILD-WINDOWS.md#6-host-unit-tests-docker-or-wsl2) for setup.
 
 ## Python tools
 
@@ -54,6 +63,14 @@ idf.py size
 The build also verifies that the pinned wolfSSL/wolfSSH sources still match
 the patch anchors. Run `idf.py size` after changing buffers, task stacks or
 memory policy and compare the result with [`MEMORY.md`](MEMORY.md).
+
+On Windows, a separate Docker build directory avoids reusing the native
+CMake cache:
+
+```powershell
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 idf.py -B build-docker build
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 idf.py -B build-docker size
+```
 
 ## W5500 and dual-interface validation
 
@@ -119,6 +136,28 @@ custom credentials.
 
 `tools/fingerprint_check.sh` wraps fingerprint checks and requires nmap. OS
 detection may require elevated privileges (and Npcap on Windows).
+
+### Persona and independent fingerprint validation
+
+1. With no scoped overrides, capture the existing Linux 4.19 golden traffic
+   and confirm the default fingerprint is unchanged.
+2. Assign two aliases different personas or different `<ns>.fp.*` overrides.
+   Reboot, then run `nmap -O` and direct SYN/closed-RST/ICMP/UDP probes against
+   both addresses. Confirm the selected TTL, DF, MSS, window and options differ
+   as configured.
+3. Establish and retransmit sessions on both aliases, including FTP PASV.
+   Verify every response uses the destination alias's profile, not the profile
+   of the first initialized listener.
+4. Compare ISN and ICMP IP-ID sequences across aliases for unintended shared
+   counters. A shared MAC is expected; shared fingerprint state is not.
+5. Exercise `recommended`, `minimal` and `full`, explicit service/port
+   overrides, unsupported services and same-address port conflicts. Check
+   `personas`, serial logs and actual open ports after reboot.
+6. Confirm scoped credentials regenerate Linux `/etc/shadow` consistently,
+   remain redacted in management replies, and do not alter another persona.
+
+Vendor `mp_http_ui` responses remain on lwIP and must be reported separately
+from stack419 fingerprint results.
 
 ## Load and resource checks
 

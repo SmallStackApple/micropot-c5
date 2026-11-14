@@ -4,6 +4,29 @@ A persona combines a brand, a service list and a hostname. A wire profile is
 an independent axis describing L3/L4 behaviour. Virtual devices bind these
 choices to IPv4 addresses.
 
+## Persona overlays and fingerprint contexts
+
+`recommended` uses the static, brand-coherent definition documented here.
+`minimal` exposes only the primary application service, while `full` enables
+all services supported by that brand. Per-persona NVS overrides can then
+change individual services, ports, identity strings, credentials and supported
+wire parameters. The overrides require a reboot and never mutate the shared
+brand behaviour tables. See [`OPERATIONS.md`](OPERATIONS.md#persona-overlays-and-recommended-presets)
+for namespaces, commands and precedence.
+
+For stack419 traffic, the selected wire profile supplies a per-persona
+parameter block. Each virtual device also owns separate ISN and ICMP IP-ID
+runtime state. Listeners, established TCBs, retransmissions, closed-port RST,
+ICMP and UDP replies resolve this context from the actual destination address;
+this includes the shared FTP PASV listener pool. Resource ceilings such as
+TCB count and ring capacity remain global.
+
+Only `linux419` is currently a validated fingerprint profile. Adding a new
+profile requires reference fingerprint data and packet/golden regression, not
+merely changing a few Linux 4.19 values. Vendor HTTP served by
+`esp_http_server` remains on lwIP and is not covered by stack419 fingerprint
+overrides.
+
 ## Multiple virtual devices
 
 The default interface supports a primary IPv4 address, up to seven persona

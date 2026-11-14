@@ -31,67 +31,76 @@ typedef struct {
 
 static pasv_slot_t s_pasv[PASV_SLOTS];
 
-/* connection limits: control sessions (421 past max_clients) and per
- * source IP (421 past max_per_ip). The table can never outgrow the global
- * session budget, so a fixed small array suffices. */
-static uint8_t s_active;
-#define PERIP_SLOTS 8
-static struct { uint32_t ip; uint8_t n; } s_perip[PERIP_SLOTS];
+/* Connection limits are per persona: control sessions (421 past max_clients)
+ * and source IP (421 past max_per_ip). Fixed accounting tables are bounded;
+ * the transport still enforces the global cross-protocol session budget. */
+#define PERSONA_LIMIT_SLOTS 8
+static struct { const mp_persona_t *persona; uint8_t n; } s_active[PERSONA_LIMIT_SLOTS];
+#define PERIP_SLOTS 16
+static struct {
+    const mp_persona_t *persona;
+    uint32_t ip;
+    uint8_t n;
+} s_perip[PERIP_SLOTS];
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
-/* found: slot index; new IP with room: -(slot)-1; table full: -100
- * (only reachable if max_clients >= PERIP_SLOTS, which the brand
- * values below the session budget prevent) */
-static int perip_find(uint32_t ip)
+/* found: slot index; new entry with room: -(slot)-1; table full: -100 */
+static int active_find(const mp_persona_t *persona)
 {
     int empty = -1;
-    for (int i = 0; i < PERIP_SLOTS; i++) {
-        if (s_perip[i].n && s_perip[i].ip == ip) {
-            return i;
-        }
-        if (!s_perip[i].n && empty < 0) {
-            empty = i;
-        }
+    for (int i = 0; i < PERSONA_LIMIT_SLOTS; i++) {
+        if (s_active[i].n && s_active[i].persona == persona) return i;
+        if (!s_active[i].n && empty < 0) empty = i;
     }
     return empty >= 0 ? -1 - empty : -100;
 }
 
-int mp_ftpd_limit_admit(const mp_ftpd_behavior_t *b, uint32_t ip)
+static int perip_find(const mp_persona_t *persona, uint32_t ip)
+{
+    int empty = -1;
+    for (int i = 0; i < PERIP_SLOTS; i++) {
+        if (s_perip[i].n && s_perip[i].persona == persona &&
+            s_perip[i].ip == ip) {
+            return i;
+        }
+        if (!s_perip[i].n && empty < 0) empty = i;
+    }
+    return empty >= 0 ? -1 - empty : -100;
+}
+
+int mp_ftpd_limit_admit(const mp_persona_t *persona,
+                        const mp_ftpd_behavior_t *b, uint32_t ip)
 {
     int ret = 0;
     portENTER_CRITICAL(&s_lock);
-    if (s_active >= b->max_clients) {
+    int a = active_find(persona);
+    int i = perip_find(persona, ip);
+    if (a < 0 && a != -100) a = -a - 1;
+    if (i < 0 && i != -100) i = -i - 1;
+    if (a < 0 || i < 0) {
+        ret = 1; /* bounded accounting table full: fail closed */
+    } else if (s_active[a].n >= b->max_clients) {
         ret = 1; /* vsftpd checks max_clients first (prelogin.c) */
+    } else if (s_perip[i].n >= b->max_per_ip) {
+        ret = 2;
     } else {
-        int i = perip_find(ip);
-        if (i >= 0 && s_perip[i].n >= b->max_per_ip) {
-            ret = 2;
-        } else {
-            if (i < 0 && i != -100) {
-                i = -i - 1;
-                s_perip[i].ip = ip;
-                s_perip[i].n = 0;
-            }
-            if (i >= 0) {
-                s_perip[i].n++;
-            }
-            s_active++;
-        }
+        s_active[a].persona = persona;
+        s_active[a].n++;
+        s_perip[i].persona = persona;
+        s_perip[i].ip = ip;
+        s_perip[i].n++;
     }
     portEXIT_CRITICAL(&s_lock);
     return ret;
 }
 
-void mp_ftpd_limit_release(uint32_t ip)
+void mp_ftpd_limit_release(const mp_persona_t *persona, uint32_t ip)
 {
     portENTER_CRITICAL(&s_lock);
-    if (s_active) {
-        s_active--;
-    }
-    int i = perip_find(ip);
-    if (i >= 0 && s_perip[i].n) {
-        s_perip[i].n--;
-    }
+    int a = active_find(persona);
+    if (a >= 0 && s_active[a].n) s_active[a].n--;
+    int i = perip_find(persona, ip);
+    if (i >= 0 && s_perip[i].n) s_perip[i].n--;
     portEXIT_CRITICAL(&s_lock);
 }
 

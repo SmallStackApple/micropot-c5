@@ -133,10 +133,18 @@ python tools\micropot_web.py --bind 0.0.0.0
 The log collector's terminal output uses ANSI colours only when the
 terminal is known to support them. Use `--no-color` to force plain text.
 
-## 6. Host unit tests (WSL2)
+## 6. Host unit tests (Docker or WSL2)
 
 The sources under `test/host` use `socketpair`, `<unistd.h>`, GNU make and
-OpenSSL. They do not build with native Windows toolchains. Use WSL2:
+OpenSSL. They do not build with native Windows toolchains. To avoid the WSL2
+VM, use the existing ESP-IDF Docker image:
+
+```powershell
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host
+docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host clean
+```
+
+Alternatively, use WSL2:
 
 ```sh
 sudo apt update

@@ -4,6 +4,7 @@
 #include "mp_blob.h"
 #include "mp_brand.h"
 #include "mp_persona.h"
+#include "mp_persona_cfg.h"
 #include "mp_registry.h"
 #include "mp_service.h"
 #include "mp_session.h"

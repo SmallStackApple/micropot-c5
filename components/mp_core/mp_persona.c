@@ -16,6 +16,8 @@ static const mp_persona_t s_personas[] = {
         .services = { "telnet", "http", "ssh" },
         .n_services = 3,
         .hostname = "IPCAM-01",
+        .cfg_ns = "cam",
+        .minimal_service = "http",
     },
     {
         .id = "router-01",
@@ -24,6 +26,8 @@ static const mp_persona_t s_personas[] = {
         .services = { "telnet", "http", "ssh" },
         .n_services = 3,
         .hostname = "TP-LINK_WR841N",
+        .cfg_ns = "rtr",
+        .minimal_service = "http",
     },
     {
         .id = "printer-01",
@@ -32,6 +36,8 @@ static const mp_persona_t s_personas[] = {
         .services = { "telnet", "http", "ssh" },
         .n_services = 3,
         .hostname = "HP-LaserJet-M428",
+        .cfg_ns = "prt",
+        .minimal_service = "http",
     },
     {
         .id = "linux-419",
@@ -41,6 +47,8 @@ static const mp_persona_t s_personas[] = {
         .n_services = 4,
         .hostname = "linux",
         .wire = "linux419",
+        .cfg_ns = "lnx",
+        .minimal_service = "sshd",
     },
 };
 

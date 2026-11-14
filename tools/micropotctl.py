@@ -7,7 +7,8 @@ Sends HMAC-SHA256-signed control commands over UDP (default) or TCP:
     micropotctl.py --host 192.168.1.15 --psk secret set log.port 514
     micropotctl.py --host 192.168.1.15 --psk secret --tcp list
 
-Commands: ping, status, list, get K, set K V, unset K, reset,
+Commands: ping, status, list [PREFIX], get K, set K V, unset K,
+          schema [PREFIX] [OFFSET], personas, preset ID NAME, reset,
           log.stats, log.test, reboot
 """
 import argparse
@@ -25,7 +26,7 @@ def main() -> int:
     ap.add_argument("--tcp", action="store_true", help="use TCP (default UDP)")
     ap.add_argument("--timeout", type=float, default=5.0)
     ap.add_argument("--raw", action="store_true", help="print the raw reply")
-    ap.add_argument("cmd", help="ping|status|list|get|set|unset|reset|log.stats|log.test|reboot")
+    ap.add_argument("cmd", help="ping|status|list|schema|personas|get|set|unset|preset|reset|log.stats|log.test|reboot")
     ap.add_argument("key", nargs="?")
     ap.add_argument("value", nargs="?")
     args = ap.parse_args()

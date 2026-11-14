@@ -28,8 +28,12 @@
 static const char *TAG = "mp_perf";
 
 static const mp_cfg_key_t s_cfg_keys[] = {
-    { "perf.int_s", MP_CFG_T_U32, { .u.u32 = 60 }, 0, 3600, NULL, false, NULL, false },
-    { "perf.heap_kb", MP_CFG_T_U32, { .u.u32 = 32 }, 8, 512, NULL, false, NULL, false },
+    { .key = "perf.int_s", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 60 },
+      .u32_min = 0, .u32_max = 3600, .group = "performance",
+      .description = "Performance sampling interval", .unit = "s" },
+    { .key = "perf.heap_kb", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 32 },
+      .u32_min = 8, .u32_max = 512, .group = "performance",
+      .description = "Low heap warning threshold", .unit = "KiB" },
 };
 
 static temperature_sensor_handle_t s_tsens;

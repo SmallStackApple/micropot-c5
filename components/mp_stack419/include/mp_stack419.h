@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include "mp_persona.h"
 #include "mp_s419_params.h"
 #include "mp_wprof.h"
 #include "mp_xport.h"
@@ -25,6 +26,12 @@ extern "C" {
 /** Bring up the engine: raw PCBs, timers, secrets. Call once after the
  *  netif is up, before any service starts. Idempotent. */
 esp_err_t mp_stack419_init(const mp_s419_params_t *params);
+
+/* Register persona fingerprint overrides and resolve their effective,
+ * stable parameter blocks. Call after mp_persona_cfg_init(), before listeners. */
+esp_err_t mp_s419_profiles_init(void);
+const mp_s419_params_t *mp_s419_params_for_persona(const mp_persona_t *persona);
+const mp_s419_params_t *mp_s419_default_params(void);
 
 /** Milliseconds since any inbound IPv4 packet reached the raw intercept
  *  (link-liveness diagnostic). -1 when nothing has ever arrived. */

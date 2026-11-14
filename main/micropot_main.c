@@ -92,26 +92,28 @@ static void wire_init(void)
 
     for (size_t i = 0; i < mp_vdev_count(); i++) {
         const mp_persona_t *p = mp_vdev_at(i)->persona;
-        if (!p || !p->wire) {
+        char wire_buf[MP_CFG_STR_MAX + 1];
+        const char *wire = mp_persona_wire(p, wire_buf, sizeof(wire_buf));
+        if (!p || !wire || !wire[0]) {
+            continue;
+        }
+        const mp_wprof_t *wp = mp_wprof_find(wire);
+        if (!wp) {
+            ESP_LOGE(TAG, "persona '%s' references unknown wire profile '%s'",
+                     p->id, wire);
             continue;
         }
         bool seen = false;
         for (size_t j = 0; j < n_inited; j++) {
-            if (strcmp(inited[j], p->wire) == 0) {
+            if (strcmp(inited[j], wp->id) == 0) {
                 seen = true;
             }
         }
         if (seen) {
             continue;
         }
-        const mp_wprof_t *wp = mp_wprof_find(p->wire);
-        if (!wp) {
-            ESP_LOGE(TAG, "persona '%s' references unknown wire profile '%s'",
-                     p->id, p->wire);
-            continue;
-        }
         ESP_ERROR_CHECK(wp->init(wp->params));
-        inited[n_inited++] = p->wire;
+        inited[n_inited++] = wp->id;
         if (i == 0) {
             mp_xport_use(wp->xport); /* primary persona's engine = default */
         }
@@ -200,8 +202,14 @@ static void gw_arp_probe(void)
  * sends, so the compiled-in probes stay silent unless explicitly armed
  * for link diagnosis. */
 static const mp_cfg_key_t probe_keys[] = {
-    { "probe.enabled", MP_CFG_T_BOOL, { .u.b = false }, 0, 0, NULL, false, NULL, false },
-    { "probe.int_s",  MP_CFG_T_U32, { .u.u32 = 15 }, 5, 3600, NULL, false, NULL, false },
+    { .key = "probe.enabled", .type = MP_CFG_T_BOOL,
+      .dflt = { .u.b = false }, .group = "debug",
+      .description = "Enable active link probes", .advanced = true,
+      .dangerous = true },
+    { .key = "probe.int_s", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = 15 }, .u32_min = 5, .u32_max = 3600,
+      .group = "debug", .description = "Link probe interval", .unit = "s",
+      .advanced = true, .dangerous = true },
 };
 
 static void stats_task(void *arg)
@@ -248,9 +256,12 @@ void app_main(void)
     /* Primary persona: runtime key wins over the Kconfig choice. Must be
      * applied before mp_vdev_load() snapshots vdev0. */
     static const mp_cfg_key_t persona_key[] = {
-        { "persona", MP_CFG_T_STR, { .u.str = "" }, 0, 0, validate_persona, false, NULL, true },
+        { .key = "persona", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
+          .validate = validate_persona, .needs_reboot = true,
+          .group = "persona", .description = "Primary persona (empty = Kconfig)" },
     };
     mp_cfg_register(persona_key, sizeof(persona_key) / sizeof(persona_key[0]));
+    ESP_ERROR_CHECK(mp_persona_cfg_init());
 #if CONFIG_MICROPOT_LINK_PROBES
     mp_cfg_register(probe_keys, sizeof(probe_keys) / sizeof(probe_keys[0]));
 #endif
@@ -279,7 +290,10 @@ void app_main(void)
 
     /* The network stack (esp_netif/lwIP) must be up before anything creates a
      * socket, which is why mp_net_init() precedes mp_log_init(). */
-    ESP_ERROR_CHECK(mp_net_init(brand->meta->mac_oui, persona->hostname));
+    char persona_hostname[MP_CFG_STR_MAX + 1];
+    const char *hostname = mp_persona_hostname(persona, persona_hostname,
+                                               sizeof(persona_hostname));
+    ESP_ERROR_CHECK(mp_net_init(brand->meta->mac_oui, hostname));
     char primary_if[6] = { 0 };
     if (!mp_net_service_both()) {
         ESP_ERROR_CHECK(esp_netif_get_netif_impl_name(mp_net_netif(), primary_if));
@@ -293,14 +307,27 @@ void app_main(void)
 
     /* Wire personalities (Linux-4.19-behaving TCP/IP engines) are bound by
      * wire profile id per vdev — fully decoupled from brands. */
+    ESP_ERROR_CHECK(mp_s419_profiles_init());
     wire_init();
 
     /* service ports: runtime-overridable, applied on the next boot */
     static const mp_cfg_key_t port_keys[] = {
-        { "port.telnet", MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_TELNET_PORT }, 1, 65535, NULL, false, NULL, true },
-        { "port.http", MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_HTTP_PORT }, 1, 65535, NULL, false, NULL, true },
-        { "port.ssh", MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_SSH_PORT }, 1, 65535, NULL, false, NULL, true },
-        { "port.ftp", MP_CFG_T_U32, { .u.u32 = CONFIG_MICROPOT_FTP_PORT }, 1, 65535, NULL, false, NULL, true },
+        { .key = "port.telnet", .type = MP_CFG_T_U32,
+          .dflt = { .u.u32 = CONFIG_MICROPOT_TELNET_PORT },
+          .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+          .group = "service", .description = "Global Telnet port fallback", .unit = "port" },
+        { .key = "port.http", .type = MP_CFG_T_U32,
+          .dflt = { .u.u32 = CONFIG_MICROPOT_HTTP_PORT },
+          .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+          .group = "service", .description = "Global HTTP port fallback", .unit = "port" },
+        { .key = "port.ssh", .type = MP_CFG_T_U32,
+          .dflt = { .u.u32 = CONFIG_MICROPOT_SSH_PORT },
+          .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+          .group = "service", .description = "Global SSH port fallback", .unit = "port" },
+        { .key = "port.ftp", .type = MP_CFG_T_U32,
+          .dflt = { .u.u32 = CONFIG_MICROPOT_FTP_PORT },
+          .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
+          .group = "service", .description = "Global FTP port fallback", .unit = "port" },
     };
     mp_cfg_register(port_keys, sizeof(port_keys) / sizeof(port_keys[0]));
 
@@ -409,8 +436,10 @@ void app_main(void)
         mp_evt_begin(&e, NULL, "system", "vdev");
         mp_evt_str(&e, "ip", ip);
         mp_evt_str(&e, "persona", v->persona ? v->persona->id : "mgmt");
-        mp_evt_str(&e, "wire",
-                   v->persona && v->persona->wire ? v->persona->wire : "lwip");
+        char wire_buf[MP_CFG_STR_MAX + 1];
+        const char *wire = mp_persona_wire(v->persona, wire_buf, sizeof(wire_buf));
+        mp_evt_str(&e, "wire", wire && wire[0] ? wire
+                   : (v->vaddr ? "linux419" : "lwip"));
         mp_evt_send(&e);
     }
 

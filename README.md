@@ -16,6 +16,8 @@ aliases, while streaming structured JSON events to a PC collector.
 - Up to eight virtual IPv4 devices on the default interface MAC
 - Independent persona and TCP/IP wire-profile selection per virtual device
 - Runtime configuration through NVS, a signed control channel or serial CLI
+- Per-persona recommended/minimal/full presets, service/identity overrides and
+  independently selectable stack419 fingerprint profiles
 - UDP/TCP JSONL event collection and a multi-device management web UI
 - Host unit tests and hardware-oriented fingerprint/golden regression tools
 

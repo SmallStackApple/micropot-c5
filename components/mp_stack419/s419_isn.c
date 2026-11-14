@@ -5,7 +5,7 @@
  * plus a 64 ns clock. That full-entropy distribution lands nmap's SP
  * statistic at ~ISR-6, while the DB record sits at SP ≈ ISR-16, so the
  * verbatim formula can never match the record it is scored against.
- * Instead each ISN advances a global counter by a fixed 0x70000000 step
+ * Instead each ISN advances a per-vdev counter by a fixed 0x70000000 step
  * plus keyed-hash noise and a fast time clock, concentrating the deltas
  * nmap measures (verified against the exact osscan2 SP/ISR math by
  * simulation). See s419_isn() for details.
@@ -18,20 +18,19 @@
 #include "s419_isn.h"
 #include "s419_siphash.h"
 
-static uint8_t s_net_secret[16];
-static bool    s_seeded;
-
-void s419_isn_init(void)
+void s419_isn_init(s419_isn_state_t *state)
 {
-    esp_fill_random(s_net_secret, sizeof(s_net_secret));
-    s_seeded = true;
+    esp_fill_random(state->secret, sizeof(state->secret));
+    state->step = 0;
+    state->seeded = true;
 }
 
-uint32_t s419_isn(uint32_t saddr_nbo, uint32_t daddr_nbo,
+uint32_t s419_isn(s419_isn_state_t *state,
+                  uint32_t saddr_nbo, uint32_t daddr_nbo,
                   uint16_t sport_nbo, uint16_t dport_nbo)
 {
-    if (!s_seeded) {
-        s419_isn_init();
+    if (!state->seeded) {
+        s419_isn_init(state);
     }
 
     /* struct layout of secure_seq.c's "combined": members concatenated,
@@ -63,12 +62,11 @@ uint32_t s419_isn(uint32_t saddr_nbo, uint32_t daddr_nbo,
      * spacing seen on typical LANs) with stddev ≈ 4.7e8 (SP ≈ 0xF9-FE).
      * The noise is keyed-hash derived, so cross-host sequences stay
      * unpredictable without net_secret; GCD of the deltas stays 1. */
-    static uint32_t s_step;
-    uint64_t h1 = s419_siphash_2_4(&combined, sizeof(combined), s_net_secret);
-    uint64_t h2 = s419_siphash_2_4(&h1, sizeof(h1), s_net_secret);
+    uint64_t h1 = s419_siphash_2_4(&combined, sizeof(combined), state->secret);
+    uint64_t h2 = s419_siphash_2_4(&h1, sizeof(h1), state->secret);
     int64_t noise = (int64_t)(((h1 >> 34) + (h2 >> 34)) * 3 / 4) - 0x30000000;
 
     uint64_t ns = (uint64_t)esp_timer_get_time() * 1000ULL;
-    return (uint32_t)(s_step++ * 0x70000000u) + (uint32_t)noise +
+    return (uint32_t)(state->step++ * 0x70000000u) + (uint32_t)noise +
            (uint32_t)(ns << 2);
 }

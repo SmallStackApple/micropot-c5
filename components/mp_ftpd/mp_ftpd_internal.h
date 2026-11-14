@@ -26,6 +26,7 @@
 typedef struct {
     mp_conn_t                 *conn;
     const mp_session_t        *sess;
+    const mp_persona_t        *persona;
     const mp_ftpd_behavior_t  *b;
     char                       cwd[128];
     char                       user[64];
@@ -41,8 +42,9 @@ esp_err_t mp_ftpd_pasv_pool_start(const mp_xport_backend_t *xport,
                                   const char *if_name);
 
 /** 0 admit (counters claimed), 1 refuse global, 2 refuse per-IP. */
-int  mp_ftpd_limit_admit(const mp_ftpd_behavior_t *b, uint32_t ip);
-void mp_ftpd_limit_release(uint32_t ip);
+int  mp_ftpd_limit_admit(const mp_persona_t *persona,
+                         const mp_ftpd_behavior_t *b, uint32_t ip);
+void mp_ftpd_limit_release(const mp_persona_t *persona, uint32_t ip);
 
 /** Claim a free PASV slot; -1 when all are busy. */
 int  mp_ftpd_pasv_claim(void);

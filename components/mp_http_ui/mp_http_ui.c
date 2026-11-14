@@ -24,6 +24,9 @@ static const char *TAG = "mp_http";
  * that is tracked as a known limitation in the design notes.
  */
 static const mp_http_behavior_t *s_behavior;
+static const mp_persona_t       *s_persona;
+static mp_http_behavior_t        s_effective;
+static char s_server[MP_CFG_STR_MAX + 1], s_realm[MP_CFG_STR_MAX + 1];
 static uint16_t                  s_port;
 
 /* --------------------------------------------------------------- helpers */
@@ -130,7 +133,8 @@ static esp_err_t login_post(httpd_req_t *req)
     mp_form_get(body, "username", user, sizeof(user));
     mp_form_get(body, "password", pass, sizeof(pass));
 
-    bool ok = mp_creds_match(s_behavior->creds, s_behavior->n_creds, user, pass);
+    bool ok = mp_persona_creds_match(s_persona, s_behavior->creds,
+                                     s_behavior->n_creds, user, pass);
     mp_log_http_login(&s, user, pass, ok);
 
     return send_html(req, ok ? s_behavior->admin_html : s_behavior->fail_html);
@@ -197,7 +201,15 @@ static esp_err_t http_start(mp_service_t *svc)
                  svc->brand ? svc->brand->meta->id : "(null)");
         return ESP_ERR_NOT_SUPPORTED;
     }
-    s_behavior = behavior;
+    s_persona = svc->persona;
+    s_effective = *behavior;
+    s_effective.server_hdr = mp_persona_cfg_str(s_persona, "http.server",
+                                                behavior->server_hdr, s_server,
+                                                sizeof(s_server));
+    s_effective.realm = mp_persona_cfg_str(s_persona, "http.realm",
+                                           behavior->realm, s_realm,
+                                           sizeof(s_realm));
+    s_behavior = &s_effective;
     s_port = svc->bind.port;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();

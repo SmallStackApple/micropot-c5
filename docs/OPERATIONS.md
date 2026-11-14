@@ -135,6 +135,67 @@ fingerprint. Change it deliberately. `sess.idle_s` reaps parked connections
 and emits `session.reaped`; its default of zero matches a normal sshd that
 does not impose this application-level timeout.
 
+### Persona overlays and recommended presets
+
+Each built-in persona has a stable short namespace: `cam` (`ipcam-01`),
+`rtr` (`router-01`), `prt` (`printer-01`) and `lnx` (`linux-419`). The static
+persona/brand definitions remain the recommended baseline. Scoped NVS values
+override that baseline without changing the shared brand tables.
+
+| Setting | Example keys | Purpose |
+|---|---|---|
+| Base preset | `cam.preset` | `recommended`, `minimal` or `full` |
+| Identity | `cam.host`, `cam.wire` | Hostname and wire/fingerprint profile |
+| Services | `cam.on.http`, `cam.port.http` | Per-persona service switch and port |
+| Telnet | `cam.tn.banner`, `cam.tn.login`, `cam.tn.pwprompt`, `cam.tn.prompt`, `cam.tn.retries` | Login and shell presentation |
+| SSH | `cam.ssh.banner`, `cam.ssh.linger` | Protocol identity and banner-level timing |
+| HTTP | `cam.http.server`, `cam.http.realm`, `lnx.http.name` | Server identity and realm |
+| FTP | `lnx.ftp.version`, `lnx.ftp.maxcli`, `lnx.ftp.maxip` | Greeting and per-persona limits |
+| Credentials | `cam.cred.root`, `cam.cred.admin` | Write-only, secret persona credentials |
+| Fingerprint | `cam.fp.ttl`, `cam.fp.mss`, `cam.fp.wnd`, `cam.fp.ws`, `cam.fp.df`, `cam.fp.ipid0` | Per-persona stack419 wire overrides |
+
+All scoped keys require a reboot. Empty string overrides inherit the brand
+value. A scoped port wins over legacy `port.*`; otherwise the legacy global
+value remains the fallback. `full` enables every service supported by the
+brand, preferring `httpd/sshd` over legacy `http/ssh` on Linux. `minimal`
+keeps HTTP for embedded devices and SSH for Linux. Explicit per-service
+switches still win over the selected preset.
+
+Use the serial console:
+
+```text
+personas
+preset ipcam-01 recommended
+schema cam.
+set cam.host IPCAM-LAB
+set cam.port.http 8080
+set cam.fp.ttl 32
+reboot
+```
+
+The same operations are available through the signed client:
+
+```sh
+python3 tools/micropotctl.py --host <mgmt-ip> --psk ... personas
+python3 tools/micropotctl.py --host <mgmt-ip> --psk ... schema cam. 0
+python3 tools/micropotctl.py --host <mgmt-ip> --psk ... preset ipcam-01 minimal
+python3 tools/micropotctl.py --host <mgmt-ip> --psk ... set cam.fp.ttl 32
+```
+
+`schema` returns `items` and a numeric `next` registry offset; pass `next` as
+the second argument until it is zero. `list` without a prefix retains its
+legacy global-only response so existing Web/UDP clients do not overflow.
+Use `list cam.` to inspect one persona namespace. Secrets remain redacted in
+`list`, `schema`, audit events and logs.
+
+Fingerprint overrides apply to stack419-managed sessions, closed-port RST,
+ICMP and UDP responses. ISN secrets/counters and ICMP IP-ID state are held per
+virtual device, including FTP PASV connections. Global TCB/ring/session
+budgets are intentionally not per-persona. TCP timestamps are not exposed as
+an override until the engine implements timestamp generation and PAWS.
+Vendor `mp_http_ui` pages still use lwIP; their socket responses do not
+inherit stack419 fingerprint overrides.
+
 Optional ICMP/ARP link probes are compiled in only when enabled in Kconfig
 and remain silent by default because periodic probes are unlike normal host
 traffic.
@@ -165,7 +226,8 @@ python3 tools/micropotctl.py --host <mgmt-ip> --psk ... status
 ```
 
 It supports `--tcp`, `--raw` and the commands `ping`, `status`, `list`, `get`,
-`set`, `unset`, `reset`, `log.stats`, `log.test` and `reboot`.
+`set`, `unset`, `schema`, `personas`, `preset`, `reset`, `log.stats`,
+`log.test` and `reboot`.
 
 The serial `micropot>` REPL provides the same command set without HMAC as a
 local rescue path. The default PSK `change-me` emits a

@@ -29,6 +29,7 @@
 #include "mp_cfg.h"
 #include "mp_log.h"
 #include "mp_net.h"
+#include "mp_stack419.h"
 #include "mp_vdev.h"
 #include "mp_vif.h"
 
@@ -55,7 +56,8 @@ static size_t          s_n_listeners;
 
 static s419_tcb       *s_tcbs;
 static uint16_t        s_tcb_count;       /* live TCBs, capped by s419_max_tcbs */
-static uint16_t        s_icmp_id;
+static s419_fp_ctx_t   s_fp_contexts[MP_VDEV_MAX];
+static s419_fp_ctx_t   s_fp_default;
 static int64_t         s_last_flood_evt_ms;
 static int64_t         s_last_tx_warn_ms; /* raw_sendto warning throttle */
 static int64_t         s_last_rx_ms = -1; /* any inbound IPv4, diagnostics */
@@ -69,14 +71,29 @@ uint32_t s419_tx_cap      = S419_TX_CAP;
 
 static const mp_cfg_key_t s_cfg_keys[] = {
     /* worst case PSRAM = tcbs * (rx_cap + tx_cap): defaults ~1.9 MiB */
-    { "stack.tcbs",    MP_CFG_T_U32, { .u.u32 = S419_MAX_TCBS },    16,   256,   NULL, false, NULL, true },
-    { "stack.synrecv", MP_CFG_T_U32, { .u.u32 = S419_SYNRECV_CAP }, 8,    128,   NULL, false, NULL, true },
+    { .key = "stack.tcbs", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = S419_MAX_TCBS }, .u32_min = 16, .u32_max = 256,
+      .needs_reboot = true, .group = "resources",
+      .description = "Global TCB ceiling", .advanced = true, .dangerous = true },
+    { .key = "stack.synrecv", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = S419_SYNRECV_CAP }, .u32_min = 8, .u32_max = 128,
+      .needs_reboot = true, .group = "resources",
+      .description = "Global half-open TCB ceiling", .advanced = true },
     /* rx_cap shapes the advertised window growth on the wire: it is part
      * of the fingerprint, don't touch it unless you mean to. */
-    { "stack.rx_cap",  MP_CFG_T_U32, { .u.u32 = S419_RX_CAP },      1024, 16384, NULL, false, NULL, true },
-    { "stack.tx_cap",  MP_CFG_T_U32, { .u.u32 = S419_TX_CAP },      4096, 65536, NULL, false, NULL, true },
+    { .key = "stack.rx_cap", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = S419_RX_CAP }, .u32_min = 1024, .u32_max = 16384,
+      .needs_reboot = true, .group = "resources", .unit = "bytes",
+      .description = "Global per-TCB receive ring", .advanced = true,
+      .dangerous = true },
+    { .key = "stack.tx_cap", .type = MP_CFG_T_U32,
+      .dflt = { .u.u32 = S419_TX_CAP }, .u32_min = 4096, .u32_max = 65536,
+      .needs_reboot = true, .group = "resources", .unit = "bytes",
+      .description = "Global per-TCB transmit ring", .advanced = true },
     /* 0 = off. Hot: the timer tick re-reads it once per second. */
-    { "sess.idle_s",   MP_CFG_T_U32, { .u.u32 = 0 },                0,    86400, NULL, false, NULL, false },
+    { .key = "sess.idle_s", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 0 },
+      .u32_min = 0, .u32_max = 86400, .group = "resources", .unit = "s",
+      .description = "Idle session reaper (0 = disabled)" },
 };
 
 /* per-state TCB census, refreshed every 10 ms tick in the tcpip thread so
@@ -154,9 +171,25 @@ uint32_t s419_our_ip(void)
     return PP_HTONL(mp_net_get_ip()); /* 0 before DHCP */
 }
 
-uint16_t s419_icmp_ipid(void)
+uint16_t s419_icmp_ipid(s419_fp_ctx_t *fp)
 {
-    return ++s_icmp_id; /* incrementing: nmap II=I */
+    return ++fp->icmp_ipid; /* incrementing: nmap II=I */
+}
+
+s419_fp_ctx_t *s419_fp_for_ip(uint32_t vaddr)
+{
+    if (vaddr == 0 || mp_net_ip_is_serviced(vaddr)) {
+        return &s_fp_contexts[0];
+    }
+    const mp_vdev_t *vdev = mp_vdev_by_vaddr(vaddr);
+    if (vdev) {
+        for (size_t i = 1; i < mp_vdev_count(); i++) {
+            if (mp_vdev_at(i) == vdev) {
+                return &s_fp_contexts[i];
+            }
+        }
+    }
+    return &s_fp_default;
 }
 
 /* UDP replies for engine-level listeners (management plane). The buffer is
@@ -168,8 +201,9 @@ void s419_udp_send(uint32_t lip, uint32_t rip, uint16_t lport, uint16_t rport,
     if (len > sizeof(pkt) - S419_IP_HLEN - 8) {
         len = sizeof(pkt) - S419_IP_HLEN - 8; /* truncated reply beats none */
     }
-    size_t n = s419_build_udp(pkt, data, len, s419_icmp_ipid(),
-                              lip, rip, lport, rport, s419_par);
+    s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(lip));
+    size_t n = s419_build_udp(pkt, data, len, s419_icmp_ipid(fp),
+                              lip, rip, lport, rport, fp->par);
     s419_output(pkt, n, rip);
 }
 
@@ -463,6 +497,7 @@ esp_err_t s419_listener_add(uint32_t vaddr, uint16_t port, const char *name,
     l->port = port;
     l->name = name;
     l->persona = persona;
+    l->fp = s419_fp_for_ip(vaddr);
     l->allow = allow;
     l->handler = handler;
     l->arg = arg;
@@ -536,7 +571,9 @@ static u8_t on_tcp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     }
     if (lst) {
         if (flags & S419_ACK) {
-            s419_tcp_closed_reset(ip_dst, ip_src, lport, rport, th, tcp_len);
+            s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(ip_dst));
+            s419_tcp_closed_reset(fp->par, ip_dst, ip_src, lport, rport,
+                                  th, tcp_len);
         } else if (flags & S419_RST) {
             /* discard */
         } else if (flags & S419_SYN) {
@@ -562,7 +599,8 @@ static u8_t on_tcp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
         s_dbg_rst_vaddr = PP_HTONL(ip_dst);
         s_dbg_rst_port = lport;
         s_dbg_rst_count++;
-        s419_tcp_closed_reset(ip_dst, ip_src, lport, rport, th, tcp_len);
+        s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(ip_dst));
+        s419_tcp_closed_reset(fp->par, ip_dst, ip_src, lport, rport, th, tcp_len);
     }
     return eat(p);
 }
@@ -606,8 +644,9 @@ static u8_t on_udp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     s_dbg_unreach_count++;
     s_dbg_unreach_port = dport;
     uint8_t pkt[600];
-    size_t n = s419_build_icmp_unreach(pkt, ip, p->tot_len, s419_icmp_ipid(),
-                                       ip_dst, s419_rd32(ip + 12), s419_par);
+    s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(ip_dst));
+    size_t n = s419_build_icmp_unreach(pkt, ip, p->tot_len, s419_icmp_ipid(fp),
+                                       ip_dst, s419_rd32(ip + 12), fp->par);
     if (n) {
         s419_output(pkt, n, s419_rd32(ip + 12));
     }
@@ -637,8 +676,9 @@ static u8_t on_icmp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
      * IE(1) probe uses code 9 and expects R=Y, CD=S. No per-packet log:
      * tcpip-thread UART writes starve the idle task under an ICMP flood. */
     uint8_t pkt[S419_MAX_PKT];
+    s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(ip_dst));
     size_t n = s419_build_icmp_echo_reply(pkt, ip, p->tot_len,
-                                          s419_icmp_ipid(), s419_par);
+                                          s419_icmp_ipid(fp), fp->par);
     if (n) {
         s419_output(pkt, n, s419_rd32(ip + 12));
     }
@@ -737,7 +777,6 @@ static void core_up(void *ctx)
     raw_recv(s_pcb_icmp, on_icmp, NULL);
     /* alias-destined traffic arrives via the mp_vif ip4-input hook */
     mp_vif_set_ip4_feed(s419_feed_ip4);
-    s_icmp_id = (uint16_t)esp_random(); /* natural, non-zero counter start */
     sys_timeout(10, s419_tick, NULL);
     ESP_LOGI(TAG, "stack419 engine up (ttl=%u mss=%u wnd=%u wscale=%u ts=%d) "
              "caps: tcbs=%u syn=%u rx=%lu tx=%lu",
@@ -759,6 +798,19 @@ static void core_down(void *ctx)
 void s419_core_init(const mp_s419_params_t *params)
 {
     s419_par = params;
+    memset(s_fp_contexts, 0, sizeof(s_fp_contexts));
+    memset(&s_fp_default, 0, sizeof(s_fp_default));
+    s_fp_default.par = params;
+    s_fp_default.icmp_ipid = (uint16_t)esp_random();
+    s419_isn_init(&s_fp_default.isn);
+    for (size_t i = 0; i < MP_VDEV_MAX; i++) {
+        const mp_persona_t *persona = i < mp_vdev_count()
+                                    ? mp_vdev_at(i)->persona : NULL;
+        s_fp_contexts[i].par = persona ? mp_s419_params_for_persona(persona)
+                                       : params;
+        s_fp_contexts[i].icmp_ipid = (uint16_t)esp_random();
+        s419_isn_init(&s_fp_contexts[i].isn);
+    }
     mp_cfg_register(s_cfg_keys, sizeof(s_cfg_keys) / sizeof(s_cfg_keys[0]));
     s419_max_tcbs = (uint16_t)mp_cfg_u32("stack.tcbs", S419_MAX_TCBS);
     s419_synrecv_cap = (uint16_t)mp_cfg_u32("stack.synrecv", S419_SYNRECV_CAP);

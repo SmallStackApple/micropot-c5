@@ -8,6 +8,8 @@
  */
 #include <string.h>
 
+#include "lwip/def.h"
+
 #include "s419_isn.h"
 #include "s419_pkt.h"
 #include "s419_priv.h"
@@ -84,22 +86,23 @@ void s419_tcp_new_syn(const s419_listener_t *lst,
     tcb->lport = lport;
     tcb->rport = rport;
     tcb->listener = lst;
+    tcb->fp = s419_fp_for_ip(PP_HTONL(lip));
     tcb->state = S419_S_SYN_RECV;
 
     parse_syn_options(tcb, th + S419_TCP_HLEN, tcp_len - S419_TCP_HLEN);
     tcb->peer_wnd = s419_rd16(th + 14);
 
     /* ECN: serve when requested (net.ipv4.tcp_ecn = 2, the default) */
-    tcb->ecn = (s419_par->ecn_mode == 2) &&
+    tcb->ecn = (s419_tcb_par(tcb)->ecn_mode == 2) &&
                (th[13] & S419_ECE) && (th[13] & S419_CWR);
 
     /* ISN: secure_tcp_sequence_number(peer_ip, our_ip, peer_port, our_port) */
-    tcb->iss = s419_isn(rip, lip, rport, lport);
+    tcb->iss = s419_isn(&tcb->fp->isn, rip, lip, rport, lport);
     tcb->snd_una = tcb->iss;
     tcb->snd_nxt = tcb->iss + 1;
     tcb->rcv_nxt = s419_rd32(th + 4) + 1;
 
-    tcb->rto_ms = s419_par->rto_initial_ms;
+    tcb->rto_ms = s419_tcb_par(tcb)->rto_initial_ms;
     tcb->sent_ms = s419_now_ms();
     tcb->rto_due_ms = tcb->sent_ms + tcb->rto_ms;
     tcb->rto_armed = true;
@@ -169,11 +172,11 @@ static void process_ack(s419_tcb *tcb, uint32_t ack)
             tcb->srtt_ms = (7 * tcb->srtt_ms + (uint32_t)sample) / 8;
         }
         uint32_t rto = tcb->srtt_ms + 4 * tcb->rttvar_ms;
-        if (rto < s419_par->rto_min_ms) {
-            rto = s419_par->rto_min_ms;
+        if (rto < s419_tcb_par(tcb)->rto_min_ms) {
+            rto = s419_tcb_par(tcb)->rto_min_ms;
         }
-        if (rto > s419_par->rto_max_ms) {
-            rto = s419_par->rto_max_ms;
+        if (rto > s419_tcb_par(tcb)->rto_max_ms) {
+            rto = s419_tcb_par(tcb)->rto_max_ms;
         }
         tcb->rto_ms = rto;
     }
@@ -191,7 +194,7 @@ static void process_ack(s419_tcb *tcb, uint32_t ack)
 static void enter_timewait(s419_tcb *tcb)
 {
     tcb->state = S419_S_TIME_WAIT;
-    tcb->state_due_ms = s419_now_ms() + s419_par->timewait_ms;
+    tcb->state_due_ms = s419_now_ms() + s419_tcb_par(tcb)->timewait_ms;
     /* A TIME_WAIT TCB only needs its 4-tuple and timers: drop the rings so
      * a flood of closed connections cannot pin off PSRAM. */
     s419_tcb_free_rx(tcb);
@@ -249,8 +252,8 @@ void s419_tcp_input(s419_tcb *tcb, const uint8_t *th, size_t tcp_len,
             tcb->srtt_ms = (uint32_t)sample;
             tcb->rttvar_ms = (uint32_t)(sample / 2);
             uint32_t rto = tcb->srtt_ms + 4 * tcb->rttvar_ms;
-            if (rto < s419_par->rto_min_ms) {
-                rto = s419_par->rto_min_ms;
+            if (rto < s419_tcb_par(tcb)->rto_min_ms) {
+                rto = s419_tcb_par(tcb)->rto_min_ms;
             }
             tcb->rto_ms = rto;
         }
@@ -267,7 +270,7 @@ void s419_tcp_input(s419_tcb *tcb, const uint8_t *th, size_t tcp_len,
         /* stray segment for a closed connection: ACK it (RFC 1122) */
         if (!(flags & S419_RST)) {
             s419_tcp_send_ack(tcb);
-            tcb->state_due_ms = s419_now_ms() + s419_par->timewait_ms;
+            tcb->state_due_ms = s419_now_ms() + s419_tcb_par(tcb)->timewait_ms;
         } else {
             s419_tcb_unlink_free(tcb);
         }
@@ -291,7 +294,7 @@ void s419_tcp_input(s419_tcb *tcb, const uint8_t *th, size_t tcp_len,
         }
         if (tcb->state == S419_S_FIN_WAIT_1 && tcb->fin_acked) {
             tcb->state = S419_S_FIN_WAIT_2;
-            tcb->state_due_ms = s419_now_ms() + s419_par->finwait2_ms;
+            tcb->state_due_ms = s419_now_ms() + s419_tcb_par(tcb)->finwait2_ms;
         } else if (tcb->state == S419_S_LAST_ACK && tcb->fin_acked) {
             s419_tcb_unlink_free(tcb);
             return;
@@ -325,7 +328,7 @@ void s419_tcp_input(s419_tcb *tcb, const uint8_t *th, size_t tcp_len,
                 s419_tcp_send_ack(tcb);
             } else {
                 tcb->ack_pending = true;
-                tcb->ack_due_ms = s419_now_ms() + s419_par->delack_ms;
+                tcb->ack_due_ms = s419_now_ms() + s419_tcb_par(tcb)->delack_ms;
             }
         } else {
             s419_tcp_send_ack(tcb); /* out of order: duplicate ACK */
@@ -349,7 +352,7 @@ void s419_tcp_input(s419_tcb *tcb, const uint8_t *th, size_t tcp_len,
                 enter_timewait(tcb);
             } else {
                 tcb->state = S419_S_FIN_WAIT_2; /* CLOSING folded in */
-                tcb->state_due_ms = s419_now_ms() + s419_par->finwait2_ms;
+                tcb->state_due_ms = s419_now_ms() + s419_tcb_par(tcb)->finwait2_ms;
             }
             break;
         case S419_S_FIN_WAIT_2:

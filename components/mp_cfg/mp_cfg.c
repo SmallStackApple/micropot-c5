@@ -4,13 +4,17 @@
  * Registry + RAM shadow + storage vtable; the NVS backend and the audit
  * event emission live in mp_cfg_esp.c / mp_log.c respectively.
  */
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mp_cfg.h"
 
 typedef struct {
     mp_cfg_key_t  def;
+    char           key[MP_CFG_KEY_MAX + 1]; /* owned copy of def.key */
     mp_cfg_value_t val;        /* shadow of the effective value */
     bool           loaded;     /* shadow reflects storage state */
     bool           overridden; /* storage holds a value */
@@ -56,7 +60,18 @@ static bool value_ok(const mp_cfg_key_t *def, const mp_cfg_value_t *v)
 {
     switch (def->type) {
     case MP_CFG_T_STR:
-        return strlen(v->u.str) <= MP_CFG_STR_MAX;
+        if (strlen(v->u.str) > MP_CFG_STR_MAX) {
+            return false;
+        }
+        if (def->options) {
+            for (size_t i = 0; def->options[i]; i++) {
+                if (strcmp(v->u.str, def->options[i]) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
     case MP_CFG_T_IP:
         return parse_ip4(v->u.str);
     case MP_CFG_T_U32:
@@ -98,6 +113,8 @@ int mp_cfg_register(const mp_cfg_key_t *keys, size_t n)
         }
         slot_t *s = &s_slots[s_n++];
         s->def = *k;
+        snprintf(s->key, sizeof(s->key), "%s", k->key);
+        s->def.key = s->key;
         s->val = k->dflt;
         s->loaded = false;
         s->overridden = false;
@@ -160,6 +177,77 @@ void mp_cfg_value_str(mp_cfg_type_t t, const mp_cfg_value_t *v,
     case MP_CFG_T_BOOL:
         snprintf(out, cap, "%s", v->u.b ? "true" : "false");
         break;
+    }
+}
+
+int mp_cfg_parse(const mp_cfg_key_t *def, const char *text,
+                 mp_cfg_value_t *out)
+{
+    if (!def || !text || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    switch (def->type) {
+    case MP_CFG_T_STR:
+    case MP_CFG_T_IP:
+        if (strlen(text) > MP_CFG_STR_MAX) {
+            return -2;
+        }
+        snprintf(out->u.str, sizeof(out->u.str), "%s", text);
+        break;
+    case MP_CFG_T_U32: {
+        if (!*text) {
+            return -2;
+        }
+        for (const char *p = text; *p; p++) {
+            if (*p < '0' || *p > '9') {
+                return -2;
+            }
+        }
+        errno = 0;
+        char *end = NULL;
+        unsigned long value = strtoul(text, &end, 10);
+        if (errno == ERANGE || !end || *end || value > UINT32_MAX) {
+            return -2;
+        }
+        out->u.u32 = (uint32_t)value;
+        break;
+    }
+    case MP_CFG_T_BOOL:
+        if (strcmp(text, "true") == 0 || strcmp(text, "1") == 0 ||
+            strcmp(text, "yes") == 0 || strcmp(text, "on") == 0) {
+            out->u.b = true;
+        } else if (strcmp(text, "false") == 0 || strcmp(text, "0") == 0 ||
+                   strcmp(text, "no") == 0 || strcmp(text, "off") == 0) {
+            out->u.b = false;
+        } else {
+            return -2;
+        }
+        break;
+    default:
+        return -2;
+    }
+    return validate(def, out) ? 0 : -2;
+}
+
+const char *mp_cfg_type_str(mp_cfg_type_t t)
+{
+    switch (t) {
+    case MP_CFG_T_STR: return "str";
+    case MP_CFG_T_U32: return "u32";
+    case MP_CFG_T_BOOL: return "bool";
+    case MP_CFG_T_IP: return "ip";
+    default: return "unknown";
+    }
+}
+
+const char *mp_cfg_scope_str(mp_cfg_scope_t scope)
+{
+    switch (scope) {
+    case MP_CFG_SCOPE_GLOBAL: return "global";
+    case MP_CFG_SCOPE_PERSONA: return "persona";
+    case MP_CFG_SCOPE_FINGERPRINT: return "fingerprint";
+    default: return "unknown";
     }
 }
 

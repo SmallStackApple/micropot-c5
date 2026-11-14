@@ -40,7 +40,7 @@ void s419_tcp_send_raw(s419_tcb *tcb, uint32_t seq, uint32_t ack,
                        const void *payload, size_t payload_len)
 {
     uint8_t pkt[64 + 1500];
-    size_t n = s419_build_tcp(pkt, s419_par, tcb->lip, tcb->rip,
+    size_t n = s419_build_tcp(pkt, s419_tcb_par(tcb), tcb->lip, tcb->rip,
                               tcb->lport, tcb->rport, seq, ack, flags, wnd,
                               payload, payload_len);
     s419_output(pkt, n, tcb->rip);
@@ -50,7 +50,7 @@ void s419_tcp_send_raw(s419_tcb *tcb, uint32_t seq, uint32_t ack,
 void s419_tcp_send_ack(s419_tcb *tcb)
 {
     s419_tcp_send_raw(tcb, tcb->snd_nxt, tcb->rcv_nxt, S419_ACK,
-                      s419_par->rcv_wnd, NULL, 0);
+                      s419_tcb_par(tcb)->rcv_wnd, NULL, 0);
     tcb->ack_pending = false;
     tcb->segs_unacked = 0;
 }
@@ -58,7 +58,7 @@ void s419_tcp_send_ack(s419_tcb *tcb)
 void s419_tcp_send_synack(s419_tcb *tcb)
 {
     uint8_t pkt[64];
-    size_t n = s419_build_synack(pkt, s419_par, tcb->lip, tcb->rip,
+    size_t n = s419_build_synack(pkt, s419_tcb_par(tcb), tcb->lip, tcb->rip,
                                  tcb->lport, tcb->rport,
                                  tcb->iss, tcb->rcv_nxt, tcb->ecn,
                                  tcb->peer_sack_ok, tcb->peer_ws_ok);
@@ -77,7 +77,8 @@ void s419_tcp_active_reset(s419_tcb *tcb)
  *  - incoming ACK  -> RST with seq = their ack number, no ACK flag
  *  - otherwise     -> RST|ACK with seq = 0, ack = their seq + length
  * window 0, no options. Matches nmap T4/T5/T6/T7. */
-void s419_tcp_closed_reset(uint32_t lip, uint32_t rip,
+void s419_tcp_closed_reset(const mp_s419_params_t *par,
+                           uint32_t lip, uint32_t rip,
                            uint16_t lport, uint16_t rport,
                            const uint8_t *th, size_t tcp_len)
 {
@@ -91,10 +92,10 @@ void s419_tcp_closed_reset(uint32_t lip, uint32_t rip,
     uint8_t pkt[64];
     size_t n;
     if (flags & S419_ACK) {
-        n = s419_build_tcp(pkt, s419_par, lip, rip, lport, rport,
+        n = s419_build_tcp(pkt, par, lip, rip, lport, rport,
                            ack, 0, S419_RST, 0, NULL, 0);
     } else {
-        n = s419_build_tcp(pkt, s419_par, lip, rip, lport, rport,
+        n = s419_build_tcp(pkt, par, lip, rip, lport, rport,
                            0, seq + seg_len, S419_RST | S419_ACK, 0, NULL, 0);
     }
     s419_output(pkt, n, rip);
@@ -202,7 +203,7 @@ void s419_tcp_flush(s419_tcb *tcb)
     }
 
     int64_t now = s419_now_ms();
-    uint32_t cwnd = (uint32_t)s419_par->tx_cwnd_segs * tcb->peer_mss;
+    uint32_t cwnd = (uint32_t)s419_tcb_par(tcb)->tx_cwnd_segs * tcb->peer_mss;
     uint32_t limit = tcb->peer_wnd < cwnd ? tcb->peer_wnd : cwnd;
 
     for (;;) {
@@ -229,10 +230,10 @@ void s419_tcp_flush(s419_tcb *tcb)
 
         /* header first, payload staged in place, then fix the checksum */
         uint8_t pkt[S419_IP_HLEN + S419_TCP_HLEN + 1460];
-        size_t tcp_len = s419_build_tcp(pkt, s419_par, tcb->lip, tcb->rip,
+        size_t tcp_len = s419_build_tcp(pkt, s419_tcb_par(tcb), tcb->lip, tcb->rip,
                                         tcb->lport, tcb->rport,
                                         tcb->snd_nxt, tcb->rcv_nxt,
-                                        S419_ACK | S419_PSH, s419_par->rcv_wnd,
+                                        S419_ACK | S419_PSH, s419_tcb_par(tcb)->rcv_wnd,
                                         NULL, n);
         portENTER_CRITICAL(&tcb->lock);
         memcpy(pkt + tcp_len - n, tcb->txbuf + data_flight, n);
@@ -265,7 +266,7 @@ void s419_tcp_flush(s419_tcb *tcb)
     if (tcb->close_posted && !tcb->fin_sent && data_flight == tx_len &&
         (tcb->state == S419_S_ESTABLISHED || tcb->state == S419_S_CLOSE_WAIT)) {
         s419_tcp_send_raw(tcb, tcb->snd_nxt, tcb->rcv_nxt, S419_FIN | S419_ACK,
-                          s419_par->rcv_wnd, NULL, 0);
+                          s419_tcb_par(tcb)->rcv_wnd, NULL, 0);
         tcb->fin_sent = true;
         tcb->snd_nxt++;
         tcb->state = (tcb->state == S419_S_CLOSE_WAIT) ? S419_S_LAST_ACK

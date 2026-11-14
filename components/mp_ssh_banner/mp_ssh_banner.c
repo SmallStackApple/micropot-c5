@@ -36,6 +36,13 @@ static void ssh_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
     if (!b || !b->banner) {
         return;
     }
+    char banner[MP_CFG_STR_MAX + 1];
+    mp_ssh_behavior_t effective = *b;
+    effective.banner = mp_persona_cfg_str(svc->persona, "ssh.banner", b->banner,
+                                          banner, sizeof(banner));
+    effective.linger_ms = mp_persona_cfg_u32(svc->persona, "ssh.linger",
+                                             b->linger_ms);
+    b = &effective;
 
     mp_evt_t e;
     mp_evt_begin(&e, sess, "ssh", "ssh.connect");
