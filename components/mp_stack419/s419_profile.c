@@ -186,6 +186,7 @@ static void resolve_persona(const mp_persona_t* persona, int index)
         const char *wire = mp_persona_wire(persona, wire_buf, sizeof(wire_buf));
         ESP_LOGW(TAG, "persona '%s': invalid RTO ordering; using '%s' defaults",
                  persona->id, wire && wire[0] ? wire : "auto");
+        (void)wire;
         *out = *base;
     }
 }

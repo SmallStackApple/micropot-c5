@@ -42,13 +42,19 @@ test_linekit: test_linekit.c $(ROOT)/components/mp_linekit/mp_linekit.c test_uti
 
 test_persona_cfg: test_persona_cfg.c $(ROOT)/components/mp_cfg/mp_cfg.c \
 	$(ROOT)/components/mp_core/mp_brand.c $(ROOT)/components/mp_core/mp_persona.c \
-	$(ROOT)/components/mp_core/mp_persona_cfg.c $(ROOT)/components/mp_core/mp_wprof.c \
+	$(ROOT)/components/mp_core/mp_persona_cfg.c \
+	$(ROOT)/components/mp_core/mp_persona_profiles.c \
+	$(ROOT)/components/mp_core/mp_registry.c \
+	$(ROOT)/components/mp_core/mp_util.c $(ROOT)/components/mp_core/mp_wprof.c \
 	$(ROOT)/components/mp_stack419/s419_profile.c test_util.h
 	$(CC) $(CFLAGS) $(INC) -o $@ $< \
 	    $(ROOT)/components/mp_cfg/mp_cfg.c \
 	    $(ROOT)/components/mp_core/mp_brand.c \
 	    $(ROOT)/components/mp_core/mp_persona.c \
 	    $(ROOT)/components/mp_core/mp_persona_cfg.c \
+	    $(ROOT)/components/mp_core/mp_persona_profiles.c \
+	    $(ROOT)/components/mp_core/mp_registry.c \
+	    $(ROOT)/components/mp_core/mp_util.c \
 	    $(ROOT)/components/mp_core/mp_wprof.c \
 	    $(ROOT)/components/mp_stack419/s419_profile.c
 

@@ -31,8 +31,23 @@ bool mp_persona_service_enabled(const mp_persona_t* p, const char* service);
 uint16_t mp_persona_service_port(const mp_persona_t* p, const char* service,
                                  uint16_t fallback);
 
+/* Cross-brand service selection. @p kind is telnet/http/ssh/ftp. A provider
+ * value is either "brand" (preferred implementation) or "brand/behaviour"
+ * (for example "linux_419/sshd"). Empty means the profile's native brand. */
+const char* mp_persona_service_provider(const mp_persona_t* p, const char* kind,
+                                        char* buf, size_t cap);
+uint16_t mp_persona_kind_port(const mp_persona_t* p, const char* kind,
+                              uint16_t fallback);
+
 const char* mp_persona_hostname(const mp_persona_t* p, char* buf, size_t cap);
 const char* mp_persona_wire(const mp_persona_t* p, char* buf, size_t cap);
+
+/* Primary-persona physical exposure and per-interface MAC defaults. Exposure
+ * is wifi/eth/both and only applies to vdev0; aliases stay on the default
+ * interface. Empty values inherit the global net.* configuration. */
+const char* mp_persona_net_scope(const mp_persona_t* p, char* buf, size_t cap);
+const char* mp_persona_net_mac(const mp_persona_t* p, bool wifi, char* buf,
+                               size_t cap);
 
 /* Generic scoped fallback helpers used by protocol and fingerprint engines.
  * Empty string overrides mean "inherit" rather than an empty identity. */

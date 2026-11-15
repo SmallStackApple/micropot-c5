@@ -27,32 +27,37 @@ idf.py size
 These figures are a phase-1 reference, not a current firmware measurement.
 Run `idf.py size` after dependency or memory-layout changes and update the
 table deliberately rather than treating it as a live budget. The expanded
-`MP_CFG_MAX_KEYS = 256` registry reserves static RAM for the maximum number of
-keys, not only registered keys; persona/fingerprint metadata therefore needs a
-fresh build-size check. Per-vdev fingerprint contexts add only parameters,
-ISN state and counters; TCB/ring budgets remain global.
+`MP_CFG_MAX_KEYS = 512` is allocated once from PSRAM by the ESP backend; host
+tests fall back to `calloc`. Four custom persona profiles each expose
+service-provider, identity, network and fingerprint metadata even while the
+slot is disabled, so the larger table is intentional. If PSRAM allocation
+fails the backend falls back to internal SRAM, reducing heap headroom; check
+boot logs and `status` after changing profile limits. Per-vdev fingerprint
+contexts add only parameters, ISN state and counters; TCB/ring budgets remain
+global.
 
 | Region | Used | Total | Free |
 |--------|------|-------|------|
-| Flash (`.text`+`.rodata`+…) | ~1.23 MB | 3 MB app | 57% |
-| HP SRAM (`.text`+`.data`+`.bss`) | ~138 KB | 320 KB | ~182 KB |
+| Flash (`.text`+`.rodata`+…) | ~1.34 MB | 3 MB app | 51% |
+| HP SRAM (`.text`+`.data`+`.bss`) | ~164 KB | 320 KB | ~150 KB |
 | LP SRAM | 24 B | 16 KB | — |
-| PSRAM | s419 session rings | 8 MB | ~all |
+| PSRAM | config table + s419 session rings | 8 MB | ~all |
 
-Current host ESP-IDF 6.1 build with the expanded persona/fingerprint registry
-(`build`, ESP32-C5, local sdkconfig):
+Current host ESP-IDF 6.1 build with custom persona/provider metadata and the
+PSRAM-backed configuration table (`build`, ESP32-C5, local sdkconfig):
 
 | Measurement | Used | Remaining |
 |---|---:|---:|
-| HP SRAM | 209,695 B / 320,928 B | 111,233 B |
+| HP SRAM | 167,813 B / 320,928 B | 153,115 B |
 | LP SRAM | 24 B / 16,384 B | 16,360 B |
-| Flash sections reported by `idf.py size` | 1,378,656 B | — |
-| Application binary / 3 MiB partition | 0x16ed00 | 0x191300 (52%) |
+| Flash sections reported by `idf.py size` | 1,407,922 B | — |
+| Application binary / 3 MiB partition | 0x176020 | 0x189fe0 (51%) |
 
 ## Dynamic allocations
 
 | Consumer | Size | Where | Notes |
 |----------|------|-------|-------|
+| Runtime configuration slots | 512 × ~156 B ≈ 80 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
 | lwIP connection task stack | 4 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps` |
 | s419 connection task stack | 8 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`, same mechanism |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |

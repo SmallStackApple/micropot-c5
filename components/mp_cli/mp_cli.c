@@ -38,6 +38,7 @@
 #include "mp_log.h"
 #include "mp_net.h"
 #include "mp_persona_cfg.h"
+#include "mp_registry.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
@@ -208,38 +209,39 @@ static int cmd_schema(int argc, char **argv)
     return 0;
 }
 
-static uint16_t persona_default_port(const char *service)
-{
-    if (strcmp(service, "telnet") == 0) return 23;
-    if (strcmp(service, "ssh") == 0 || strcmp(service, "sshd") == 0) return 22;
-    if (strcmp(service, "ftpd") == 0) return 21;
-    return 80;
-}
-
 static int cmd_personas(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    static const char *const services[] = {
-        "telnet", "http", "httpd", "ssh", "sshd", "ftpd"
-    };
+    size_t n_kinds = 0;
+    const char *const *kinds = mp_registry_service_kinds(&n_kinds);
     for (size_t i = 0; i < mp_persona_count(); i++) {
         const mp_persona_t *p = mp_persona_by_index(i);
         char host[MP_CFG_STR_MAX + 1], wire[MP_CFG_STR_MAX + 1], preset[16];
-        printf("%s (%s, ns=%s) preset=%s\n", p->id, p->brand_id, p->cfg_ns,
+        char exposure[12], wmac[24], emac[24];
+        printf("%s (%s, ns=%s%s%s) preset=%s\n", p->id, p->brand_id, p->cfg_ns,
+               p->dynamic ? ", custom" : "",
+               !p->enabled ? ", disabled" : "",
                mp_persona_preset(p, preset, sizeof(preset)));
         const char *selected = mp_persona_wire(p, wire, sizeof(wire));
-        printf("  host=%s wire=%s\n",
+        mp_persona_net_scope(p, exposure, sizeof(exposure));
+        mp_persona_net_mac(p, true, wmac, sizeof(wmac));
+        mp_persona_net_mac(p, false, emac, sizeof(emac));
+        printf("  host=%s wire=%s net=%s wmac=%s emac=%s\n",
                mp_persona_hostname(p, host, sizeof(host)),
-               selected && selected[0] ? selected : "auto");
+               selected && selected[0] ? selected : "auto",
+               exposure[0] ? exposure : "global",
+               wmac[0] ? wmac : "auto", emac[0] ? emac : "auto");
         printf("  services:");
-        for (size_t s = 0; s < sizeof(services) / sizeof(services[0]); s++) {
-            if (mp_persona_service_enabled(p, services[s])) {
-                printf(" %s:%u", services[s],
-                       mp_persona_service_port(p, services[s],
-                                               persona_default_port(services[s])));
+        bool any = false;
+        for (size_t k = 0; k < n_kinds; k++) {
+            mp_registry_binding_t b;
+            if (mp_registry_resolve_service(p, kinds[k], &b)) {
+                printf(" %s=%s@%s:%u", b.kind, b.ops->name,
+                       b.brand->meta->id, b.port);
+                any = true;
             }
         }
-        printf("\n");
+        printf("%s\n", any ? "" : " (none)");
     }
     return 0;
 }
@@ -283,8 +285,9 @@ static int cmd_status(int argc, char **argv)
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     printf("sessions  %lu active\n", (unsigned long)mp_xport_active());
-    printf("network   default=%s scope=%s\n", mp_net_if_name(mp_net_default_if()),
-           mp_net_service_both() ? "both" : "default");
+    printf("network   default=%s services=%s\n",
+           mp_net_if_name(mp_net_default_if()),
+           mp_net_service_both() ? "both" : mp_net_if_name(mp_net_service_if()));
     for (int i = 0; i < MP_NET_IF_COUNT; i++) {
         if (!mp_net_if_enabled(i)) {
             continue;

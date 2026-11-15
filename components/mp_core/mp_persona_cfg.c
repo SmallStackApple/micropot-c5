@@ -4,9 +4,96 @@
 
 #include "mp_cfg.h"
 #include "mp_persona_cfg.h"
+#include "mp_util.h"
 #include "mp_wprof.h"
 
 static const char* const s_presets[] = {"recommended", "minimal", "full", NULL};
+static const char* const s_net_options[] = {"", "wifi", "eth", "both", NULL};
+static const char* const s_service_kinds[] = {"telnet", "http", "ssh", "ftp"};
+
+static bool valid_mac_or_empty(const mp_cfg_value_t* v)
+{
+    uint8_t mac[6];
+    return !v->u.str[0] || mp_parse_mac(v->u.str, mac);
+}
+
+static bool provider_has_kind(const mp_brand_t* brand, const char* kind)
+{
+    if (strcmp(kind, "telnet") == 0) {
+        return mp_brand_behavior(brand, "telnet") != NULL;
+    }
+    if (strcmp(kind, "http") == 0) {
+        return mp_brand_behavior(brand, "httpd") != NULL ||
+               mp_brand_behavior(brand, "http") != NULL;
+    }
+    if (strcmp(kind, "ssh") == 0) {
+        return mp_brand_behavior(brand, "sshd") != NULL ||
+               mp_brand_behavior(brand, "ssh") != NULL;
+    }
+    return mp_brand_behavior(brand, "ftpd") != NULL;
+}
+
+static bool provider_impl_kind(const char* kind, const char* impl)
+{
+    if (strcmp(kind, "telnet") == 0) return strcmp(impl, "telnet") == 0;
+    if (strcmp(kind, "http") == 0)
+        return strcmp(impl, "http") == 0 || strcmp(impl, "httpd") == 0;
+    if (strcmp(kind, "ssh") == 0)
+        return strcmp(impl, "ssh") == 0 || strcmp(impl, "sshd") == 0;
+    return strcmp(impl, "ftpd") == 0;
+}
+
+static bool valid_provider_for_kind(const mp_cfg_value_t* v, const char* kind)
+{
+    if (!v->u.str[0]) {
+        return true;
+    }
+    char brand_id[32];
+    const char* slash = strchr(v->u.str, '/');
+    size_t n = slash ? (size_t)(slash - v->u.str) : strlen(v->u.str);
+    if (!n || n >= sizeof(brand_id)) {
+        return false;
+    }
+    memcpy(brand_id, v->u.str, n);
+    brand_id[n] = '\0';
+    const mp_brand_t* brand = mp_brand_find(brand_id);
+    if (!brand) {
+        return false;
+    }
+    if (!slash) {
+        return provider_has_kind(brand, kind);
+    }
+    if (!slash[1] || strlen(slash + 1) > 16 ||
+        !provider_impl_kind(kind, slash + 1)) {
+        return false;
+    }
+    return mp_brand_behavior(brand, slash + 1) != NULL;
+}
+
+static bool valid_telnet_provider(const mp_cfg_value_t* v)
+{
+    return valid_provider_for_kind(v, "telnet");
+}
+static bool valid_http_provider(const mp_cfg_value_t* v)
+{
+    return valid_provider_for_kind(v, "http");
+}
+static bool valid_ssh_provider(const mp_cfg_value_t* v)
+{
+    return valid_provider_for_kind(v, "ssh");
+}
+static bool valid_ftp_provider(const mp_cfg_value_t* v)
+{
+    return valid_provider_for_kind(v, "ftp");
+}
+
+static uint32_t kind_default_port(const char* kind)
+{
+    if (strcmp(kind, "telnet") == 0) return 23;
+    if (strcmp(kind, "ssh") == 0) return 22;
+    if (strcmp(kind, "ftp") == 0) return 21;
+    return 80;
+}
 
 bool mp_persona_cfg_key(const mp_persona_t* p, const char* field, char* out,
                         size_t cap)
@@ -130,15 +217,46 @@ static esp_err_t register_persona(const mp_persona_t* p)
                        valid_hostname, false)) != ESP_OK ||
         (err = add_str(p, "wire", p->wire ? p->wire : "", false,
                        "Wire/fingerprint profile (empty = automatic)", NULL,
-                       valid_wire, true)) != ESP_OK) {
+                       valid_wire, true)) != ESP_OK ||
+        (err = add_str(p, "net", "", false,
+                       "Primary exposure: wifi, eth or both (empty = global)",
+                       s_net_options, NULL, true)) != ESP_OK ||
+        (err = add_str(p, "wmac", "", false,
+                       "WiFi MAC default for this primary persona", NULL,
+                       valid_mac_or_empty, true)) != ESP_OK ||
+        (err = add_str(p, "emac", "", false,
+                       "Ethernet MAC default for this primary persona", NULL,
+                       valid_mac_or_empty, true)) != ESP_OK) {
         return err;
+    }
+
+    /* Independent, cross-brand service providers. The value is
+     * "brand[/behaviour]"; empty keeps the profile's native behaviour. */
+    static bool (*const provider_validators[])(const mp_cfg_value_t*) = {
+        valid_telnet_provider, valid_http_provider, valid_ssh_provider,
+        valid_ftp_provider,
+    };
+    for (size_t i = 0; i < sizeof(s_service_kinds) / sizeof(s_service_kinds[0]);
+         i++) {
+        const char* kind = s_service_kinds[i];
+        if ((err = add_str(p, kind, "", false,
+                           "Cross-brand service provider (brand[/behaviour])",
+                           NULL, provider_validators[i], true)) != ESP_OK) {
+            return err;
+        }
+        char field[24];
+        snprintf(field, sizeof(field), "%s.port", kind);
+        if ((err = add_u32(p, field, kind_default_port(kind), 1, 65535,
+                           "Cross-brand service listen port", "port")) != ESP_OK) {
+            return err;
+        }
     }
 
     static const char* const services[] = {"telnet", "http", "httpd",
                                            "ssh",    "sshd", "ftpd"};
     for (size_t i = 0; i < sizeof(services) / sizeof(services[0]); i++) {
         const char* svc = services[i];
-        if (!supports(p, svc)) {
+        if (p->dynamic || !supports(p, svc)) {
             continue;
         }
         char field[24];
@@ -154,7 +272,7 @@ static esp_err_t register_persona(const mp_persona_t* p)
         }
     }
 
-    if (supports(p, "telnet")) {
+    if (p->dynamic || supports(p, "telnet")) {
         if ((err = add_str(p, "tn.banner", "", false, "Telnet pre-login banner",
                            NULL, NULL, false)) != ESP_OK ||
             (err = add_str(p, "tn.login", "", false, "Telnet username prompt",
@@ -169,7 +287,7 @@ static esp_err_t register_persona(const mp_persona_t* p)
             return err;
         }
     }
-    if (supports(p, "ssh") || supports(p, "sshd")) {
+    if (p->dynamic || supports(p, "ssh") || supports(p, "sshd")) {
         if ((err = add_str(p, "ssh.banner", "", false,
                            "SSH protocol identification", NULL, NULL, true)) !=
                 ESP_OK ||
@@ -179,7 +297,7 @@ static esp_err_t register_persona(const mp_persona_t* p)
             return err;
         }
     }
-    if (supports(p, "http") || supports(p, "httpd")) {
+    if (p->dynamic || supports(p, "http") || supports(p, "httpd")) {
         if ((err = add_str(p, "http.server", "", false, "HTTP Server header",
                            NULL, NULL, true)) != ESP_OK ||
             (err = add_str(p, "http.realm", "", false,
@@ -188,14 +306,14 @@ static esp_err_t register_persona(const mp_persona_t* p)
             return err;
         }
     }
-    if (supports(p, "httpd")) {
+    if (p->dynamic || supports(p, "httpd")) {
         if ((err = add_str(p, "http.name", "", false,
                            "HTTP error-page server name", NULL, NULL, false)) !=
             ESP_OK) {
             return err;
         }
     }
-    if (supports(p, "ftpd")) {
+    if (p->dynamic || supports(p, "ftpd")) {
         if ((err = add_str(p, "ftp.version", "", false,
                            "vsFTPd version in greeting", NULL, NULL, true)) !=
                 ESP_OK ||
@@ -232,6 +350,12 @@ const char* mp_persona_cfg_str(const mp_persona_t* p, const char* field,
                                const char* fallback, char* buf, size_t cap)
 {
     char key[MP_CFG_KEY_MAX + 1];
+    /* Callers frequently ignore the return value and read @p buf. Keep it
+     * valid and NUL-terminated even when the effective value is the fallback
+     * or the fallback is an empty string. */
+    if (buf && cap) {
+        snprintf(buf, cap, "%s", fallback ? fallback : "");
+    }
     if (mp_persona_cfg_key(p, field, key, sizeof(key)) &&
         mp_cfg_is_overridden(key)) {
         mp_cfg_str(key, buf, cap);
@@ -352,6 +476,36 @@ const char* mp_persona_hostname(const mp_persona_t* p, char* buf, size_t cap)
 const char* mp_persona_wire(const mp_persona_t* p, char* buf, size_t cap)
 {
     return mp_persona_cfg_str(p, "wire", p ? p->wire : NULL, buf, cap);
+}
+
+const char* mp_persona_service_provider(const mp_persona_t* p, const char* kind,
+                                        char* buf, size_t cap)
+{
+    return mp_persona_cfg_str(p, kind, "", buf, cap);
+}
+
+uint16_t mp_persona_kind_port(const mp_persona_t* p, const char* kind,
+                              uint16_t fallback)
+{
+    char field[24], key[MP_CFG_KEY_MAX + 1];
+    snprintf(field, sizeof(field), "%s.port", kind ? kind : "");
+    if (!mp_persona_cfg_key(p, field, key, sizeof(key)) ||
+        !mp_cfg_is_overridden(key)) {
+        return fallback;
+    }
+    uint32_t port = mp_cfg_u32(key, fallback);
+    return port >= 1 && port <= 65535 ? (uint16_t)port : fallback;
+}
+
+const char* mp_persona_net_scope(const mp_persona_t* p, char* buf, size_t cap)
+{
+    return mp_persona_cfg_str(p, "net", "", buf, cap);
+}
+
+const char* mp_persona_net_mac(const mp_persona_t* p, bool wifi, char* buf,
+                               size_t cap)
+{
+    return mp_persona_cfg_str(p, wifi ? "wmac" : "emac", "", buf, cap);
 }
 
 const char* mp_persona_credential(const mp_persona_t* p, const char* user,

@@ -60,7 +60,9 @@ reported as configuration errors.
 For W5500, configure SPI host, SCLK, MISO, MOSI, CS, INT, RST and clock under
 *Network → W5500 SPI Ethernet*. The GPIO defaults are examples, not a promise
 about a particular carrier board. INT `-1` selects polling; RST `-1` means no
-software-controlled reset. Use 3.3 V logic and common ground. On ESP32-C5,
+software-controlled reset. When INT is enabled the firmware installs the
+shared GPIO ISR service before driver startup; otherwise link changes fall
+back to slow polling and management latency rises sharply. Use 3.3 V logic and common ground. On ESP32-C5,
 SPI host id `1` corresponds to `SPI2_HOST`. W5500 static-IP settings are
 separate from the existing WiFi static-IP settings.
 
@@ -163,6 +165,75 @@ brand, preferring `httpd/sshd` over legacy `http/ssh` on Linux. `minimal`
 keeps HTTP for embedded devices and SSH for Linux. Explicit per-service
 switches still win over the selected preset.
 
+### Custom personas and cross-brand services
+
+`u1`..`u4` are independent, reboot-applied persona slots. They are always
+visible in the configuration schema so they can be staged while disabled. The
+built-in `ipcam-01`, `router-01`, `printer-01` and `linux-419` profiles are
+preset templates rather than a separate service model.
+
+Base slot keys:
+
+| Key | Purpose |
+|---|---|
+| `u1.enable` | Allow activation and vdev binding after reboot |
+| `u1.id` | User-visible persona id (default `custom-1`) |
+| `u1.brand` | Base brand for OUI, hostname and coherence warnings |
+| `u1.host`, `u1.wire` | Hostname and wire/fingerprint profile |
+| `u1.net` | Primary exposure: `wifi`, `eth`, `both`, or empty = global |
+| `u1.wmac`, `u1.emac` | Per-interface MAC defaults for this primary persona |
+
+Each canonical service kind (`telnet`, `http`, `ssh`, `ftp`) has one provider
+and one port:
+
+```text
+u1.telnet=hikvision_ipcam/telnet
+u1.http=linux_419/httpd
+u1.ssh=linux_419/sshd
+u1.ftp=linux_419/ftpd
+u1.telnet.port=2323
+u1.http.port=8080
+u1.ssh.port=2222
+u1.ftp.port=2121
+```
+
+A provider is `brand` or `brand/behaviour`. Without a suffix, the registry
+prefers `httpd`/`sshd` when available, otherwise the brand's native
+implementation. An empty provider disables that service for a custom profile;
+for built-in profiles it keeps the existing recommended/preset behaviour.
+Using the same service kind twice is rejected by the fixed four-kind model;
+choose one implementation per protocol. `uN.id` and `persona` may be staged
+together: the staged enabled id is accepted and becomes active on the next
+boot.
+
+Example: stage a camera-branded host with Hikvision Telnet, Apache, OpenSSH and
+vsFTPd, exposed on both physical NICs:
+
+```text
+set u1.id lab-cam
+set u1.brand hikvision_ipcam
+set u1.host LAB-CAM
+set u1.wire linux419
+set u1.net both
+set u1.wmac 02:11:22:33:44:55
+set u1.emac 02:66:77:88:99:aa
+set u1.telnet hikvision_ipcam/telnet
+set u1.http linux_419/httpd
+set u1.ssh linux_419/sshd
+set u1.ftp linux_419/ftpd
+set u1.enable true
+set persona lab-cam
+reboot
+```
+
+Global `net.wifi_mac` and `net.eth_mac` overrides take precedence over
+`uN.wmac`/`uN.emac`; on the default interface the legacy `net.mac` also wins
+unless the exact per-interface key was explicitly set. Exposure chooses the
+primary service interface; it does
+not move vdev aliases or the management plane off the configured default
+interface. A WiFi STA and one W5500 interface each have one physical MAC, so
+multiple IP aliases on the same interface necessarily share that MAC.
+
 Use the serial console:
 
 ```text
@@ -185,10 +256,11 @@ python3 tools/micropotctl.py --host <mgmt-ip> --psk ... set cam.fp.ttl 32
 ```
 
 `schema` returns `items` and a numeric `next` registry offset; pass `next` as
-the second argument until it is zero. `list` without a prefix retains its
-legacy global-only response so existing Web/UDP clients do not overflow.
-Use `list cam.` to inspect one persona namespace. Secrets remain redacted in
-`list`, `schema`, audit events and logs.
+the second argument until it is zero. `personas` uses the same paged shape:
+pass its numeric `next` as the optional offset. `list` without a prefix
+retains its legacy global-only response so existing Web/UDP clients do not
+overflow. Use `list cam.` to inspect one persona namespace. Secrets remain
+redacted in `list`, `schema`, audit events and logs.
 
 Fingerprint overrides apply to stack419-managed sessions, closed-port RST,
 ICMP and UDP responses. ISN secrets/counters and ICMP IP-ID state are held per

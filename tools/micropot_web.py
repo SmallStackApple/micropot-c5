@@ -253,6 +253,29 @@ CSV_COLUMNS = ["ts", "boot", "seq", "sid", "evt", "proto", "persona",
                "sip", "sport", "dip", "dport", "data"]
 
 
+def device_schema(store, name):
+    """Collect the paged schema into a key -> effective-value map."""
+    cfg = {}
+    offset = 0
+    seen = set()
+    while True:
+        page = store.ctl(name, "schema", value=str(offset))
+        if not isinstance(page, dict):
+            raise CtlError("bad schema reply")
+        for item in page.get("items", []):
+            key = item.get("key")
+            if key:
+                cfg[key] = item.get("value", "")
+        nxt = int(page.get("next", 0) or 0)
+        if not nxt:
+            break
+        if nxt in seen:
+            raise CtlError("schema pagination loop")
+        seen.add(nxt)
+        offset = nxt
+    return cfg
+
+
 def latest_perf(dev, max_scan=2 * 1024 * 1024):
     """Find the most recent system.perf event in the newest log file.
 
@@ -397,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
                         {"ok": True, "status": result, "logstats": stats})
                 if op == "cfg":
                     return self._send_json(
-                        {"ok": True, "cfg": STORE.ctl(name, "list")})
+                        {"ok": True, "cfg": device_schema(STORE, name)})
                 if op == "perf":
                     evt, fname = latest_perf(dev)
                     return self._send_json(
@@ -808,6 +831,9 @@ const KEY_INFO = {
   "wifi.ssid":   {d: "要连接的 WiFi 网络名（SSID）", warn: 1, rb: 1},
   "wifi.pass":   {d: "WiFi 密码。设备端保密存储，页面不显示原值，输入即覆盖", sec: 1, warn: 1, rb: 1},
   "net.mac":     {d: "MAC 地址欺骗，格式 aa:bb:cc:dd:ee:ff；留空用芯片默认", t: "mac", warn: 1, rb: 1},
+  "net.wifi_mac":{d: "WiFi 网口 MAC；优先于人格 wmac", t: "mac", warn: 1, rb: 1},
+  "net.eth_mac": {d: "W5500 网口 MAC；优先于人格 emac", t: "mac", warn: 1, rb: 1},
+  "net.scope":   {d: "全局服务暴露范围：default / both；显式设置会覆盖人格 net", warn: 1, rb: 1},
   "net.hostname":{d: "DHCP 主机名，留空用默认", rb: 1},
   "log.host":    {d: "日志采集器（log_collector.py）的 IP", t: "ip", rb: 1},
   "log.port":    {d: "日志采集器端口，需与 log_collector.py --port 一致", t: "u32", rb: 1},
@@ -844,6 +870,16 @@ function keyInfo(k) {
     return {d: "虚拟设备 IP 地址", t: "ip", warn: 1, rb: 1};
   if (/^vdev\d+\.persona$/.test(k))
     return {d: "该虚拟设备使用的 persona（品牌人格）", warn: 1, rb: 1};
+  if (/\.(wmac|emac)$/.test(k))
+    return {d: "该人格主网口的 MAC 默认值；全局 net.*_mac 优先", t: "mac", warn: 1, rb: 1};
+  if (/\.net$/.test(k))
+    return {d: "主人格服务暴露网口：wifi / eth / both；留空跟随 net.scope", warn: 1, rb: 1};
+  if (/\.enable$/.test(k))
+    return {d: "启用该自定义人格槽位；重启后可被 persona/vdev 使用", warn: 1, rb: 1};
+  if (/\.(telnet|http|ssh|ftp)$/.test(k))
+    return {d: "跨品牌服务 provider：brand 或 brand/behaviour；留空禁用", rb: 1};
+  if (/^u\d+\.(preset|host|wire|id|brand)$/.test(k))
+    return {d: "自定义人格配置；修改后需重启", rb: 1};
   return {d: "未收录的配置键，含义请查阅 docs/ 与组件源码"};
 }
 function keyType(k, v) {

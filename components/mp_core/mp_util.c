@@ -57,5 +57,8 @@ bool mp_parse_mac(const char *s, uint8_t out[6])
     if (s[17] != '\0') {
         return false;
     }
+    if ((out[0] | out[1] | out[2] | out[3] | out[4] | out[5]) == 0) {
+        return false; /* all-zero is not a usable unicast station MAC */
+    }
     return (out[0] & 1) == 0; /* group/multicast bit: not a station MAC */
 }

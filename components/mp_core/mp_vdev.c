@@ -32,6 +32,13 @@ static size_t    s_n;
     X(6, CONFIG_MICROPOT_VDEV6_IP, CONFIG_MICROPOT_VDEV6_PERSONA) \
     X(7, CONFIG_MICROPOT_VDEV7_IP, CONFIG_MICROPOT_VDEV7_PERSONA)
 
+static bool valid_persona_ref(const mp_cfg_value_t *v)
+{
+    /* Allow a disabled custom slot to be staged in the same reboot cycle;
+     * mp_vdev_load() enforces enabled state when building the runtime table. */
+    return !v->u.str[0] || mp_persona_find(v->u.str) != NULL;
+}
+
 static const mp_cfg_key_t s_cfg_keys[] = {
 #define MP_VDEV_KEY(n, ip_dflt, persona_dflt) \
     { .key = "vdev" #n ".ip", .type = MP_CFG_T_IP, \
@@ -39,9 +46,9 @@ static const mp_cfg_key_t s_cfg_keys[] = {
       .group = "vdev", .description = "Virtual-device IPv4 alias", \
       .dangerous = true }, \
     { .key = "vdev" #n ".persona", .type = MP_CFG_T_STR, \
-      .dflt = { .u.str = persona_dflt }, .needs_reboot = true, \
-      .group = "vdev", .description = "Virtual-device persona id", \
-      .dangerous = true },
+      .dflt = { .u.str = persona_dflt }, .validate = valid_persona_ref, \
+      .needs_reboot = true, .group = "vdev", \
+      .description = "Virtual-device persona id", .dangerous = true },
     MP_VDEV_SLOTS(MP_VDEV_KEY)
 #undef MP_VDEV_KEY
 };
@@ -63,9 +70,10 @@ esp_err_t mp_vdev_load(void)
         }
         snprintf(key, sizeof(key), "vdev%d.persona", i);
         mp_cfg_str(key, pid, sizeof(pid));
-        const mp_persona_t *p = mp_persona_find(pid);
+        const mp_persona_t *p = mp_persona_find_enabled(pid);
         if (!p) {
-            ESP_LOGW(TAG, "vdev%d: unknown persona '%s', slot skipped", i, pid);
+            ESP_LOGW(TAG, "vdev%d: unknown or disabled persona '%s', slot skipped",
+                     i, pid);
             continue;
         }
         char wire_buf[MP_CFG_STR_MAX + 1];

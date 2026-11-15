@@ -32,6 +32,7 @@
 #include "mp_linekit.h"
 #include "mp_log.h"
 #include "mp_persona_cfg.h"
+#include "mp_registry.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
@@ -368,49 +369,63 @@ static void cmd_schema(jw_t *w, const char *prefix, size_t offset)
     jw_raw(w, "}");
 }
 
-static uint16_t persona_default_port(const char *service)
+static void cmd_personas(jw_t *w, size_t offset)
 {
-    if (strcmp(service, "telnet") == 0) return 23;
-    if (strcmp(service, "ssh") == 0 || strcmp(service, "sshd") == 0) return 22;
-    if (strcmp(service, "ftpd") == 0) return 21;
-    return 80;
-}
-
-static void cmd_personas(jw_t *w)
-{
-    static const char *const services[] = {
-        "telnet", "http", "httpd", "ssh", "sshd", "ftpd"
-    };
-    jw_raw(w, "[");
-    for (size_t i = 0; i < mp_persona_count(); i++) {
+    size_t n_kinds = 0;
+    const char *const *kinds = mp_registry_service_kinds(&n_kinds);
+    jw_raw(w, "{\"v\":1,\"items\":[");
+    bool first = true;
+    size_t next = 0;
+    for (size_t i = offset; i < mp_persona_count(); i++) {
         const mp_persona_t *p = mp_persona_by_index(i);
         char host[MP_CFG_STR_MAX + 1], wire[MP_CFG_STR_MAX + 1], preset[16];
-        if (i) jw_raw(w, ",");
+        char exposure[12];
+        size_t saved_len = w->len;
+        bool saved_ok = w->ok;
+        if (!first) jw_raw(w, ",");
         jw_raw(w, "{\"id\":"); jw_str(w, p->id);
         jw_raw(w, ",\"ns\":"); jw_str(w, p->cfg_ns);
         jw_raw(w, ",\"brand\":"); jw_str(w, p->brand_id);
+        jw_raw(w, ",\"custom\":"); jw_raw(w, p->dynamic ? "true" : "false");
+        jw_raw(w, ",\"enabled\":"); jw_raw(w, p->enabled ? "true" : "false");
         jw_raw(w, ",\"preset\":");
         jw_str(w, mp_persona_preset(p, preset, sizeof(preset)));
         jw_raw(w, ",\"hostname\":");
         jw_str(w, mp_persona_hostname(p, host, sizeof(host)));
         const char *selected = mp_persona_wire(p, wire, sizeof(wire));
         jw_raw(w, ",\"wire\":"); jw_str(w, selected ? selected : "");
+        mp_persona_net_scope(p, exposure, sizeof(exposure));
+        jw_raw(w, ",\"exposure\":");
+        jw_str(w, exposure[0] ? exposure : "global");
         jw_raw(w, ",\"services\":{");
-        bool first = true;
-        for (size_t s = 0; s < sizeof(services) / sizeof(services[0]); s++) {
-            if (!mp_persona_service_enabled(p, services[s])) continue;
-            if (!first) jw_raw(w, ",");
-            first = false;
-            jw_str(w, services[s]);
-            char tmp[24];
-            snprintf(tmp, sizeof(tmp), ":%u",
-                     mp_persona_service_port(p, services[s],
-                                             persona_default_port(services[s])));
-            jw_raw(w, tmp);
+        bool first_svc = true;
+        for (size_t k = 0; k < n_kinds; k++) {
+            mp_registry_binding_t b;
+            if (!mp_registry_resolve_service(p, kinds[k], &b)) continue;
+            if (!first_svc) jw_raw(w, ",");
+            first_svc = false;
+            jw_str(w, kinds[k]);
+            jw_raw(w, ":");
+            char tmp[96];
+            snprintf(tmp, sizeof(tmp), "%s@%s:%u", b.ops->name,
+                     b.brand->meta->id, b.port);
+            jw_str(w, tmp);
         }
         jw_raw(w, "}}");
+        if (!w->ok || w->len + 32 >= w->cap) {
+            w->len = saved_len;
+            w->ok = saved_ok;
+            w->buf[w->len] = '\0';
+            next = i;
+            break;
+        }
+        first = false;
     }
-    jw_raw(w, "]");
+    char tmp[32];
+    jw_raw(w, "],\"next\":");
+    snprintf(tmp, sizeof(tmp), "%u", (unsigned)next);
+    jw_raw(w, tmp);
+    jw_raw(w, "}");
 }
 
 /* ------------------------------------------------------------- dispatcher */
@@ -545,8 +560,19 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
             goto reply;
         }
     } else if (strcmp(cmd, "personas") == 0) {
+        size_t offset = 0;
+        const char *offset_text = v[0] ? v : k;
+        if (offset_text[0]) {
+            char *end = NULL;
+            unsigned long parsed = strtoul(offset_text, &end, 10);
+            if (!end || *end || parsed >= mp_persona_count()) {
+                err = "invalid offset";
+                goto reply;
+            }
+            offset = (size_t)parsed;
+        }
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
-        cmd_personas(&rw);
+        cmd_personas(&rw, offset);
         if (!rw.ok) {
             err = "reply too large";
             goto reply;

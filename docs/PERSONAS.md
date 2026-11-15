@@ -6,13 +6,24 @@ choices to IPv4 addresses.
 
 ## Persona overlays and fingerprint contexts
 
-`recommended` uses the static, brand-coherent definition documented here.
-`minimal` exposes only the primary application service, while `full` enables
-all services supported by that brand. Per-persona NVS overrides can then
-change individual services, ports, identity strings, credentials and supported
-wire parameters. The overrides require a reboot and never mutate the shared
-brand behaviour tables. See [`OPERATIONS.md`](OPERATIONS.md#persona-overlays-and-recommended-presets)
-for namespaces, commands and precedence.
+The four built-in personas are preset templates for the same independent
+profile model used by custom slots `u1`..`u4`. `recommended` uses the static,
+brand-coherent definition documented here; `minimal` exposes only the primary
+application service, while `full` enables all services supported by that
+brand. Per-persona NVS overrides can then change individual services, ports,
+identity strings, credentials and supported wire parameters. A custom profile
+selects each canonical service kind (Telnet, HTTP, SSH, FTP) independently
+from the cross-brand service catalogue, so one device can combine, for
+example, Hikvision Telnet with Apache HTTP, OpenSSH and vsFTPd. The overrides
+require a reboot and never mutate shared brand behaviour tables. See
+[`OPERATIONS.md`](OPERATIONS.md#custom-personas-and-cross-brand-services) for
+namespaces, provider syntax, commands and precedence.
+
+A profile also selects its primary exposure (`wifi`, `eth`, or `both`) and can
+provide per-interface MAC defaults. MACs remain physical-interface properties:
+all vdev aliases on one NIC share that NIC's MAC, and the management plane
+stays on the configured default interface. Explicit global `net.*` settings
+take precedence over profile defaults.
 
 For stack419 traffic, the selected wire profile supplies a per-persona
 parameter block. Each virtual device also owns separate ISN and ICMP IP-ID
@@ -152,6 +163,13 @@ for the planned writable overlay behind `mpfs_overlay_*`.
 - Persona time is a fixed base plus uptime, so the emulated host appears to
   have a drifting RTC.
 - The fake filesystem is read-only. Shell and FTP uploads are simulated.
+  Its contents are a provider-global template: multiple personas sharing the
+  Linux provider share hostnames, files and the generated `/etc/shadow`
+  template, although authentication and event attribution remain persona
+  scoped.
+- The wolfSSH server context is provider-global, so concurrent Linux `sshd`
+  instances share host keys and the first configured protocol banner. Banner
+  SSH and all other portable services resolve identity per connection.
 - FTP PASV uses a fixed four-port pool (40021–40024), not kernel ephemeral
   ports.
 - UDP collector transport cannot detect a silently dead collector; see

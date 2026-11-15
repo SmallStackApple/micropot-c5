@@ -8,8 +8,14 @@ Sends HMAC-SHA256-signed control commands over UDP (default) or TCP:
     micropotctl.py --host 192.168.1.15 --psk secret --tcp list
 
 Commands: ping, status, list [PREFIX], get K, set K V, unset K,
-          schema [PREFIX] [OFFSET], personas, preset ID NAME, reset,
+          schema [PREFIX] [OFFSET], personas [OFFSET], preset ID NAME, reset,
           log.stats, log.test, reboot
+
+Custom personas use the normal set command, for example:
+  set u1.enable true
+  set u1.brand linux_419
+  set u1.http linux_419/httpd
+  set u1.net both
 """
 import argparse
 import json

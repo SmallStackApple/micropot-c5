@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
 
@@ -94,8 +95,23 @@ static const mp_cfg_storage_t s_nvs_store = {
     .erase_all = nvs_erase_all_keys,
 };
 
+static void *cfg_slot_alloc(size_t bytes)
+{
+    /* The 512-slot table is large but cold. Keep it out of internal SRAM so
+     * WiFi/listener heaps retain headroom; fall back if PSRAM is absent. */
+    void *p = heap_caps_calloc(1, bytes,
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) {
+        ESP_LOGW(TAG, "config table PSRAM allocation failed; using internal RAM");
+        p = heap_caps_calloc(1, bytes,
+                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    return p;
+}
+
 esp_err_t mp_cfg_init(void)
 {
+    mp_cfg_set_allocator(cfg_slot_alloc);
     esp_err_t err = nvs_open("mpc", NVS_READWRITE, &s_nvs);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));

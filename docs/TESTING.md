@@ -202,6 +202,29 @@ detection may require elevated privileges (and Npcap on Windows).
 6. Confirm scoped credentials regenerate Linux `/etc/shadow` consistently,
    remain redacted in management replies, and do not alter another persona.
 
+### Custom profile and cross-brand service validation
+
+1. Stage an enabled `u1` profile using all four service kinds, with at least
+   two providers different from the base brand.
+2. Confirm `schema u1.` shows provider, port, identity, network and
+   fingerprint keys before and after `u1.enable` is set.
+3. Apply a disabled profile to `vdev1.persona`; it must be rejected. Enable
+   it, reboot, and verify the alias starts.
+4. Exercise every configured protocol and confirm the implementation
+   identity (greeting, banner, Server header) matches its provider, not the
+   base brand.
+5. Set `u1.net=wifi`, `eth` and `both` in turn. Verify no honeypot listener or
+   stack419 reply appears on an unselected physical primary address while the
+   management plane remains reachable on its configured default interface.
+6. Set `u1.wmac`/`u1.emac`, then verify global `net.wifi_mac`/`net.eth_mac`
+   precedence, duplicate-MAC rejection and ARP source MACs on both NICs.
+7. Test duplicate ports, an unknown provider, a provider lacking the requested
+   behaviour, a disabled interface, and more active instances than the global
+   budgets. Each must produce an actionable configuration/boot error.
+8. Compare one custom composite against direct probes with `nmap -sV`, SSH,
+   HTTP, FTP and Telnet clients, then repeat with an alias vdev to check
+   per-vdev fingerprint context.
+
 Vendor `mp_http_ui` responses remain on lwIP and must be reported separately
 from stack419 fingerprint results.
 

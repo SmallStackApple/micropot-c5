@@ -50,7 +50,7 @@ Two invariants keep the system extensible:
 
 | Path | Responsibility |
 |------|----------------|
-| `components/mp_core` | service registry, `mp_xport` transport abstraction + lwIP backend, global session budget, persona overlays/presets, brand/wire registries, virtual devices, alias input diversion and UDP listener |
+| `components/mp_core` | service registry with canonical kinds and cross-brand providers, `mp_xport` transport abstraction + lwIP backend, global session budget, built-in presets plus four runtime persona slots, persona overlays, brand/wire registries, virtual devices, alias input diversion and UDP listener |
 | `components/mp_stack419` | Linux 4.19 TCP/IP behaviour engine: raw-PCB intercept, per-persona parameters, per-vdev ISN/IP-ID state, mini TCP session machine, `s419` xport backend |
 | `components/mp_cfg` | typed/validated runtime configuration, self-describing schema metadata and NVS persistence |
 | `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
@@ -117,8 +117,10 @@ persona. Event names and operational fields are listed in
 ## Boot sequence (`main/micropot_main.c`)
 
 1. Initialise NVS and `mp_cfg`, then register management configuration keys.
-2. Register brands and wire profiles; register persona overlays, resolve the
-   runtime/Kconfig primary persona and load the virtual-device table.
+2. Register brands and wire profiles, materialise custom persona slots
+   `u1`..`u4`, register every profile's overlays/providers/fingerprints,
+   resolve the runtime/Kconfig primary persona and load the virtual-device
+   table.
 3. Resolve the primary brand, then call `mp_net_init()` to apply its OUI and
    persona hostname and bring up WiFi and/or W5500 before any socket exists.
    Bind primary listeners to the default interface unless scope is `both`.

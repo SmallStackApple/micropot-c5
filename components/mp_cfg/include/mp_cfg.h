@@ -22,7 +22,7 @@ extern "C" {
 
 #define MP_CFG_KEY_MAX  15 /* NVS namespace key limit */
 #define MP_CFG_STR_MAX  63
-#define MP_CFG_MAX_KEYS 256
+#define MP_CFG_MAX_KEYS 512
 
 typedef enum {
     MP_CFG_T_STR = 0,
@@ -91,6 +91,12 @@ int mp_cfg_register(const mp_cfg_key_t *keys, size_t n);
 
 void mp_cfg_use_storage(const mp_cfg_storage_t *st);
 void mp_cfg_set_audit_hook(mp_cfg_audit_hook fn);
+
+/* Optional zero-filled allocation hook for the fixed-capacity slot table.
+ * The ESP backend selects PSRAM before the first registration; host tests
+ * and other users fall back to calloc(). */
+typedef void *(*mp_cfg_alloc_fn)(size_t bytes);
+void mp_cfg_set_allocator(mp_cfg_alloc_fn fn);
 
 /* Read the effective value (override if set, else default). */
 bool mp_cfg_get(const char *key, mp_cfg_value_t *out); /* false: unknown key */

@@ -20,10 +20,28 @@ typedef struct {
     bool           overridden; /* storage holds a value */
 } slot_t;
 
-static slot_t               s_slots[MP_CFG_MAX_KEYS];
+static slot_t               *s_slots;
 static size_t               s_n;
 static const mp_cfg_storage_t *s_store;
 static mp_cfg_audit_hook    s_audit;
+static mp_cfg_alloc_fn      s_alloc;
+
+void mp_cfg_set_allocator(mp_cfg_alloc_fn fn)
+{
+    if (!s_slots) {
+        s_alloc = fn;
+    }
+}
+
+static bool slots_ready(void)
+{
+    if (s_slots) {
+        return true;
+    }
+    size_t bytes = sizeof(slot_t) * MP_CFG_MAX_KEYS;
+    s_slots = s_alloc ? s_alloc(bytes) : calloc(1, bytes);
+    return s_slots != NULL;
+}
 
 /* ------------------------------------------------------------ validation */
 
@@ -104,6 +122,9 @@ static slot_t *find(const char *key)
 
 int mp_cfg_register(const mp_cfg_key_t *keys, size_t n)
 {
+    if (n && !slots_ready()) {
+        return -1;
+    }
     for (size_t i = 0; i < n; i++) {
         const mp_cfg_key_t *k = &keys[i];
         if (!k->key || !*k->key || strlen(k->key) > MP_CFG_KEY_MAX ||

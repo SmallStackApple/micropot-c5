@@ -7,6 +7,7 @@
 
 #if CONFIG_MICROPOT_W5500_ENABLE
 
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_eth_mac_w5500.h"
 #include "esp_eth_phy_w5500.h"
@@ -60,6 +61,17 @@ esp_err_t mp_net_w5500_start(const uint8_t mac_oui[3], const char *hostname)
     w5500.base.int_gpio_num = CONFIG_MICROPOT_W5500_INT_GPIO;
 #if CONFIG_MICROPOT_W5500_INT_GPIO < 0
     w5500.base.poll_period_ms = CONFIG_MICROPOT_W5500_POLL_MS;
+#endif
+
+#if CONFIG_MICROPOT_W5500_INT_GPIO >= 0
+    /* The W5500 driver installs a GPIO ISR handler when int_gpio_num is set.
+     * Ensure the shared GPIO ISR service exists before driver installation;
+     * without it the link still works but falls back to very slow polling. */
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "GPIO ISR service setup failed: %s",
+                 esp_err_to_name(isr_err));
+    }
 #endif
 
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();

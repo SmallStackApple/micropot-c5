@@ -30,6 +30,20 @@ typedef enum {
  */
 esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname);
 
+/** Apply primary-persona network defaults before mp_net_init().
+ *  scope is wifi/eth/both or empty to retain net.scope. MAC values are used
+ *  only when the corresponding global net.*_mac override is absent. */
+void mp_net_set_persona_profile(const char *scope, const char *wifi_mac,
+                                const char *eth_mac);
+
+/** Physical interface carrying primary services, or the default interface
+ *  for a single-interface scope. NULL when services are exposed on both. */
+esp_netif_t *mp_net_service_netif(void);
+
+/** Selected single-interface service scope; returns the default interface
+ *  when services are exposed on both. */
+mp_net_if_t mp_net_service_if(void);
+
 /** Block until the default interface obtains an IPv4 address, or timeout. */
 esp_err_t mp_net_wait_connected(uint32_t timeout_ms);
 

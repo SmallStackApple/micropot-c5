@@ -3,6 +3,7 @@ idf_component_register(
         "mp_brand.c"
         "mp_persona.c"
         "mp_persona_cfg.c"
+        "mp_persona_profiles.c"
         "mp_registry.c"
         "mp_udp_listener.c"
         "mp_util.c"

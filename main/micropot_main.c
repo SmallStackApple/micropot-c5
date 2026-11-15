@@ -233,7 +233,10 @@ static bool validate_persona(const mp_cfg_value_t *v)
     if (!v->u.str[0]) {
         return true; /* empty = Kconfig default persona */
     }
-    return mp_persona_find(v->u.str) != NULL;
+    /* Accept either a materialised profile or an enabled custom slot whose
+     * id change is staged for the same reboot. */
+    return mp_persona_find(v->u.str) != NULL ||
+           mp_persona_staged_enabled(v->u.str);
 }
 
 void app_main(void)
@@ -252,6 +255,9 @@ void app_main(void)
      * up the radio: the primary brand's OUI and persona hostname are applied
      * to the interface. */
     register_all();
+    /* Materialise enabled custom persona slots before the primary-persona
+     * validator, overlay registration and vdev snapshot consult the table. */
+    ESP_ERROR_CHECK(mp_persona_profiles_init());
 
     /* Primary persona: runtime key wins over the Kconfig choice. Must be
      * applied before mp_vdev_load() snapshots vdev0. */
@@ -268,7 +274,7 @@ void app_main(void)
     char pid[32];
     mp_cfg_str("persona", pid, sizeof(pid));
     if (pid[0]) {
-        const mp_persona_t *p = mp_persona_find(pid);
+        const mp_persona_t *p = mp_persona_find_enabled(pid);
         if (!p) {
             fatal_restart("unknown persona in config");
         }
@@ -293,13 +299,20 @@ void app_main(void)
     char persona_hostname[MP_CFG_STR_MAX + 1];
     const char *hostname = mp_persona_hostname(persona, persona_hostname,
                                                sizeof(persona_hostname));
+    char exposure[12], wifi_mac[24], eth_mac[24];
+    mp_persona_net_scope(persona, exposure, sizeof(exposure));
+    mp_persona_net_mac(persona, true, wifi_mac, sizeof(wifi_mac));
+    mp_persona_net_mac(persona, false, eth_mac, sizeof(eth_mac));
+    mp_net_set_persona_profile(exposure, wifi_mac, eth_mac);
     ESP_ERROR_CHECK(mp_net_init(brand->meta->mac_oui, hostname));
     char primary_if[6] = { 0 };
-    if (!mp_net_service_both()) {
-        ESP_ERROR_CHECK(esp_netif_get_netif_impl_name(mp_net_netif(), primary_if));
+    esp_netif_t *service_netif = mp_net_service_netif();
+    if (service_netif) {
+        ESP_ERROR_CHECK(esp_netif_get_netif_impl_name(service_netif, primary_if));
     }
     mp_registry_set_primary_if(primary_if[0] ? primary_if : NULL);
-    /* Alias ARP responder on the default netif input path. */
+    /* Aliases always ride the default netif, independently of the primary
+     * persona's service exposure. */
     ESP_ERROR_CHECK(mp_vif_install(esp_netif_get_netif_impl(mp_net_netif())));
 
     ESP_ERROR_CHECK(mp_log_init());
@@ -330,6 +343,8 @@ void app_main(void)
           .group = "service", .description = "Global FTP port fallback", .unit = "port" },
     };
     mp_cfg_register(port_keys, sizeof(port_keys) / sizeof(port_keys[0]));
+    ESP_LOGI(TAG, "config registry: %u/%u keys",
+             (unsigned)mp_cfg_count(), (unsigned)MP_CFG_MAX_KEYS);
 
     mp_registry_register(mp_telnet_get_ops(), mp_bind_any(mp_cfg_u32("port.telnet", CONFIG_MICROPOT_TELNET_PORT)));
     mp_registry_register(mp_http_ui_get_ops(), mp_bind_any(mp_cfg_u32("port.http", CONFIG_MICROPOT_HTTP_PORT)));

@@ -10,11 +10,14 @@ aliases, while streaming structured JSON events to a PC collector.
 
 ## Features
 
-- HIKVISION camera, TP-LINK router, HP printer and generic Linux 4.19 personas
+- HIKVISION camera, TP-LINK router, HP printer and generic Linux 4.19 presets
+- Four additional independent custom-persona slots (`u1`..`u4`)
+- Cross-brand service composition: choose a provider per Telnet/HTTP/SSH/FTP
 - Telnet, HTTP, FTP, banner-only SSH and real SSH-2.0 services
 - WiFi station, W5500 SPI Ethernet, or both interfaces concurrently
 - Up to eight virtual IPv4 devices on the default interface MAC
 - Independent persona and TCP/IP wire-profile selection per virtual device
+- Per-interface WiFi/Ethernet MACs plus persona-controlled primary exposure
 - Runtime configuration through NVS, a signed control channel or serial CLI
 - Per-persona recommended/minimal/full presets, service/identity overrides and
   independently selectable stack419 fingerprint profiles

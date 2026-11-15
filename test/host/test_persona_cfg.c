@@ -87,6 +87,19 @@ static int set_text(const char* key, const char* text)
     return -1;
 }
 
+static void seed_text(const char* key, const char* text)
+{
+    mp_cfg_value_t value = {0};
+    snprintf(value.u.str, sizeof(value.u.str), "%s", text);
+    CHECK(ram_save(key, MP_CFG_T_STR, &value) == 0);
+}
+
+static void seed_bool(const char* key, bool enabled)
+{
+    mp_cfg_value_t value = {.u.b = enabled};
+    CHECK(ram_save(key, MP_CFG_T_BOOL, &value) == 0);
+}
+
 const mp_xport_backend_t mp_xport_s419 = {.name = "s419-test"};
 const mp_s419_params_t mp_s419_params_linux419 = {
     .ttl = 64,
@@ -244,6 +257,92 @@ static void test_fingerprint_profiles(void)
     CHECK(cam_par->ttl == 32 && cam_par->rto_min_ms == 200);
 }
 
+static esp_err_t fake_start(mp_service_t* svc) { (void)svc; return ESP_OK; }
+static const mp_service_ops_t s_fake_ops[] = {
+    {.name = "telnet", .default_port = 23, .start = fake_start},
+    {.name = "http", .default_port = 80, .start = fake_start},
+    {.name = "httpd", .default_port = 80, .start = fake_start},
+    {.name = "ssh", .default_port = 22, .start = fake_start},
+    {.name = "sshd", .default_port = 22, .start = fake_start},
+    {.name = "ftpd", .default_port = 21, .start = fake_start},
+};
+
+/* Registry links these; resolution does not need a vdev table. */
+size_t mp_vdev_count(void) { return 0; }
+const mp_vdev_t* mp_vdev_at(size_t index) { (void)index; return NULL; }
+
+static void test_registry_resolution(void)
+{
+    const mp_persona_t* cam = mp_persona_find("ipcam-01");
+    const mp_persona_t* lnx = mp_persona_find("linux-419");
+    const mp_persona_t* lab = mp_persona_find("lab-01");
+    mp_registry_binding_t b;
+
+    CHECK(mp_registry_resolve_service(cam, "http", &b));
+    CHECK_STR(b.ops->name, "http");
+    CHECK_STR(b.brand->meta->id, "hikvision_ipcam");
+    CHECK(!mp_registry_resolve_service(cam, "ftp", &b));
+
+    CHECK(mp_registry_resolve_service(lnx, "http", &b));
+    CHECK_STR(b.ops->name, "httpd");
+    CHECK(mp_registry_resolve_service(lnx, "ssh", &b));
+    CHECK_STR(b.ops->name, "sshd");
+
+    CHECK(mp_registry_resolve_service(lab, "http", &b));
+    CHECK_STR(b.ops->name, "http");
+    CHECK_STR(b.brand->meta->id, "hikvision_ipcam");
+    CHECK(b.port == 8081);
+    CHECK(mp_registry_resolve_service(lab, "ssh", &b));
+    CHECK_STR(b.ops->name, "sshd");
+    CHECK_STR(b.brand->meta->id, "linux_419");
+    CHECK(!mp_registry_resolve_service(lab, "ftp", &b));
+
+    CHECK(set_text("u1.ftp", "linux_419") == 0);
+    CHECK(mp_registry_resolve_service(lab, "ftp", &b));
+    CHECK_STR(b.ops->name, "ftpd");
+    CHECK(b.port == 21);
+}
+
+static void test_custom_profile_and_providers(void)
+{
+    const mp_persona_t* lab = mp_persona_find("lab-01");
+    CHECK(lab != NULL);
+    CHECK(lab && lab->dynamic);
+    CHECK(mp_persona_count() == 8);
+    CHECK(!mp_persona_find("custom-2")->enabled);
+    CHECK(mp_persona_find_enabled("lab-01") == lab);
+    CHECK(mp_persona_find_enabled("custom-2") == NULL);
+    CHECK(set_text("u1.enable", "true") == 0);
+    CHECK(set_text("u1.id", "lab-01") == 0);
+    CHECK(mp_persona_staged_enabled("lab-01"));
+    CHECK(!mp_persona_staged_enabled("custom-2"));
+
+    char buf[MP_CFG_STR_MAX + 1];
+    CHECK_STR(mp_persona_service_provider(lab, "http", buf, sizeof(buf)), "");
+    CHECK(set_text("u1.http", "hikvision_ipcam") == 0);
+    CHECK_STR(mp_persona_service_provider(lab, "http", buf, sizeof(buf)),
+              "hikvision_ipcam");
+    CHECK(set_text("u1.http.port", "8081") == 0);
+    CHECK(mp_persona_kind_port(lab, "http", 80) == 8081);
+    CHECK(set_text("u1.ssh", "linux_419/sshd") == 0);
+    CHECK_STR(mp_persona_service_provider(lab, "ssh", buf, sizeof(buf)),
+              "linux_419/sshd");
+    CHECK(set_text("u1.ssh", "linux_419/httpd") == -2);
+    CHECK(set_text("u1.ssh", "missing_brand") == -2);
+
+    CHECK(set_text("u1.net", "eth") == 0);
+    CHECK_STR(mp_persona_net_scope(lab, buf, sizeof(buf)), "eth");
+    CHECK(set_text("u1.net", "wifi+eth") == -2);
+    CHECK(set_text("u1.wmac", "02:11:22:33:44:55") == 0);
+    CHECK_STR(mp_persona_net_mac(lab, true, buf, sizeof(buf)),
+              "02:11:22:33:44:55");
+    CHECK(set_text("u1.wmac", "00:00:00:00:00:00") == -2);
+    CHECK(set_text("u1.wmac", "01:11:22:33:44:55") == -2);
+    CHECK(set_text("u1.emac", "02:aa:bb:cc:dd:ee") == 0);
+    CHECK_STR(mp_persona_net_mac(lab, false, buf, sizeof(buf)),
+              "02:aa:bb:cc:dd:ee");
+}
+
 int main(void)
 {
     mp_cfg_use_storage(&s_store);
@@ -251,8 +350,18 @@ int main(void)
     for (size_t i = 0; i < sizeof(s_brands) / sizeof(s_brands[0]); i++) {
         CHECK(mp_brand_register(&s_brands[i]) == 0);
     }
-    CHECK(mp_persona_cfg_init() == 0);
+    seed_bool("u1.enable", true);
+    seed_text("u1.id", "lab-01");
+    seed_text("u1.brand", "linux_419");
+    CHECK(mp_persona_profiles_init() == 0);
+    int persona_init_rc = mp_persona_cfg_init();
+    if (persona_init_rc != 0 && mp_cfg_count()) {
+        printf("last cfg key: %s\n", mp_cfg_at(mp_cfg_count() - 1)->key);
+    }
+    CHECK(persona_init_rc == 0);
+    printf("persona cfg keys: %u\n", (unsigned)mp_cfg_count());
     CHECK(mp_s419_profiles_init() == 0);
+    printf("with fingerprint keys: %u\n", (unsigned)mp_cfg_count());
     static const mp_cfg_key_t global_port = {
         .key = "port.http",
         .type = MP_CFG_T_U32,
@@ -261,6 +370,10 @@ int main(void)
         .u32_max = 65535,
     };
     CHECK(mp_cfg_register(&global_port, 1) == 0);
+    for (size_t i = 0; i < sizeof(s_fake_ops) / sizeof(s_fake_ops[0]); i++) {
+        CHECK(mp_registry_register(&s_fake_ops[i],
+                                   mp_bind_any(s_fake_ops[i].default_port)) == 0);
+    }
 
     ram_erase_all();
     mp_cfg_unset_all("test");
@@ -269,5 +382,7 @@ int main(void)
     test_scoped_precedence_and_identity();
     test_scoped_credentials();
     test_fingerprint_profiles();
+    test_custom_profile_and_providers();
+    test_registry_resolution();
     TEST_SUMMARY("test_persona_cfg");
 }

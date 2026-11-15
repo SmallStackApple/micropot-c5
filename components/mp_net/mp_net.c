@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -31,7 +32,30 @@ typedef struct {
 static net_state_t       s_if[MP_NET_IF_COUNT];
 static EventGroupHandle_t s_net_eg;
 static mp_net_if_t        s_default_if;
+static mp_net_if_t        s_service_if;
 static bool               s_service_both;
+static char               s_persona_scope[12];
+static char               s_persona_mac[MP_NET_IF_COUNT][24];
+
+void mp_net_set_persona_profile(const char *scope, const char *wifi_mac,
+                                const char *eth_mac)
+{
+    snprintf(s_persona_scope, sizeof(s_persona_scope), "%s", scope ? scope : "");
+    snprintf(s_persona_mac[MP_NET_IF_WIFI], sizeof(s_persona_mac[0]), "%s",
+             wifi_mac ? wifi_mac : "");
+    snprintf(s_persona_mac[MP_NET_IF_W5500], sizeof(s_persona_mac[0]), "%s",
+             eth_mac ? eth_mac : "");
+}
+
+esp_netif_t *mp_net_service_netif(void)
+{
+    return s_service_both ? NULL : s_if[s_service_if].netif;
+}
+
+mp_net_if_t mp_net_service_if(void)
+{
+    return s_service_both ? s_default_if : s_service_if;
+}
 
 static bool valid_default(const mp_cfg_value_t *v)
 {
@@ -41,6 +65,12 @@ static bool valid_default(const mp_cfg_value_t *v)
 static bool valid_scope(const mp_cfg_value_t *v)
 {
     return strcmp(v->u.str, "default") == 0 || strcmp(v->u.str, "both") == 0;
+}
+
+static bool valid_mac_or_empty(const mp_cfg_value_t *v)
+{
+    uint8_t mac[6];
+    return !v->u.str[0] || mp_parse_mac(v->u.str, mac);
 }
 
 static const char *const s_default_options[] = { "wifi", "w5500", NULL };
@@ -161,10 +191,17 @@ esp_err_t mp_net_prepare_mac(mp_net_if_t id, const uint8_t mac_oui[3])
     const char *key = id == MP_NET_IF_WIFI ? "net.wifi_mac" : "net.eth_mac";
     char configured[24];
     mp_cfg_str(key, configured, sizeof(configured));
-    if (!configured[0] && id == s_default_if) {
+    bool explicit_global = mp_cfg_is_overridden(key);
+    if (!configured[0] && !explicit_global && id == s_default_if) {
         /* Backward compatibility: the historical single override belongs to
          * the selected default interface. A secondary NIC must never copy it. */
         mp_cfg_str("net.mac", configured, sizeof(configured));
+    }
+    if (!configured[0] && !explicit_global) {
+        /* A primary persona may provide per-interface defaults. An explicit
+         * global net.wifi_mac/net.eth_mac value (including empty "automatic")
+         * always wins; otherwise legacy net.mac wins on the default NIC. */
+        snprintf(configured, sizeof(configured), "%s", s_persona_mac[id]);
     }
 
     uint8_t mac[6] = { 0 };
@@ -266,13 +303,16 @@ esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
         /* Full per-interface overrides. Empty = legacy net.mac on the
          * default interface, otherwise brand OUI + factory tail. */
         { .key = "net.wifi_mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
-          .needs_reboot = true, .group = "network",
+          .validate = valid_mac_or_empty, .needs_reboot = true,
+          .group = "network",
           .description = "WiFi MAC override (empty = automatic)", .dangerous = true },
         { .key = "net.eth_mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
-          .needs_reboot = true, .group = "network",
+          .validate = valid_mac_or_empty, .needs_reboot = true,
+          .group = "network",
           .description = "W5500 MAC override (empty = automatic)", .dangerous = true },
         { .key = "net.mac", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
-          .needs_reboot = true, .group = "network",
+          .validate = valid_mac_or_empty, .needs_reboot = true,
+          .group = "network",
           .description = "Legacy default-interface MAC override", .dangerous = true },
         { .key = "net.hostname", .type = MP_CFG_T_STR, .dflt = { .u.str = "" },
           .needs_reboot = true, .group = "network",
@@ -289,7 +329,25 @@ esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
     s_default_if = strcmp(selected, "w5500") == 0 ? MP_NET_IF_W5500 : MP_NET_IF_WIFI;
     char scope[12];
     mp_cfg_str("net.scope", scope, sizeof(scope));
+    s_service_if = s_default_if;
     s_service_both = strcmp(scope, "both") == 0;
+    /* A persona exposure choice is a profile default. An explicit global
+     * net.scope override always wins, including an explicit "default". */
+    if (!mp_cfg_is_overridden("net.scope") && s_persona_scope[0]) {
+        if (strcmp(s_persona_scope, "wifi") == 0) {
+            s_service_if = MP_NET_IF_WIFI;
+            s_service_both = false;
+        } else if (strcmp(s_persona_scope, "eth") == 0 ||
+                   strcmp(s_persona_scope, "w5500") == 0) {
+            s_service_if = MP_NET_IF_W5500;
+            s_service_both = false;
+        } else if (strcmp(s_persona_scope, "both") == 0) {
+            s_service_both = true;
+        } else {
+            ESP_LOGE(TAG, "persona exposure '%s' is invalid", s_persona_scope);
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
 
     if (!s_if[MP_NET_IF_WIFI].enabled && !s_if[MP_NET_IF_W5500].enabled) {
         ESP_LOGE(TAG, "both network interfaces are disabled");
@@ -301,7 +359,12 @@ esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
     }
     if (s_service_both &&
         (!s_if[MP_NET_IF_WIFI].enabled || !s_if[MP_NET_IF_W5500].enabled)) {
-        ESP_LOGE(TAG, "net.scope=both requires both interfaces enabled");
+        ESP_LOGE(TAG, "service scope 'both' requires both interfaces enabled");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_service_both && !s_if[s_service_if].enabled) {
+        ESP_LOGE(TAG, "persona exposure interface '%s' is disabled",
+                 mp_net_if_name(s_service_if));
         return ESP_ERR_INVALID_STATE;
     }
 #if CONFIG_MICROPOT_USE_STATIC_IP && CONFIG_MICROPOT_W5500_USE_STATIC_IP
@@ -349,17 +412,18 @@ esp_err_t mp_net_init(const uint8_t mac_oui[3], const char *hostname)
     if (err != ESP_OK) {
         return err;
     }
-    ESP_LOGI(TAG, "default=%s scope=%s", mp_net_if_name(s_default_if),
-             s_service_both ? "both" : "default");
+    ESP_LOGI(TAG, "default=%s services=%s", mp_net_if_name(s_default_if),
+             s_service_both ? "both" : mp_net_if_name(s_service_if));
     return ESP_OK;
 }
 
 esp_err_t mp_net_wait_connected(uint32_t timeout_ms)
 {
-    EventBits_t bits = xEventGroupWaitBits(s_net_eg, NET_IP_BIT(s_default_if),
+    mp_net_if_t wait_if = s_service_both ? s_default_if : s_service_if;
+    EventBits_t bits = xEventGroupWaitBits(s_net_eg, NET_IP_BIT(wait_if),
                                            pdFALSE, pdTRUE,
                                            pdMS_TO_TICKS(timeout_ms));
-    return (bits & NET_IP_BIT(s_default_if)) ? ESP_OK : ESP_ERR_TIMEOUT;
+    return (bits & NET_IP_BIT(wait_if)) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
 mp_net_if_t mp_net_default_if(void) { return s_default_if; }
@@ -417,7 +481,7 @@ bool mp_net_ip_is_local(uint32_t ip)
 bool mp_net_ip_is_serviced(uint32_t ip)
 {
     if (!mp_net_ip_is_local(ip)) return false;
-    return s_service_both || s_if[s_default_if].ip == ip;
+    return s_service_both || s_if[s_service_if].ip == ip;
 }
 
 esp_netif_t *mp_net_netif_for_ip(uint32_t ip)
