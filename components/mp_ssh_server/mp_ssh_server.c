@@ -300,7 +300,7 @@ static void sshd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
                 }
                 continue;
             }
-            ESP_LOGD(TAG, "accept failed: %d", err);
+            ESP_LOGW(TAG, "SSH handshake failed: accept=%d error=%d", r, err);
             goto done; /* auth exhausted / protocol error / peer gone */
         }
     }
