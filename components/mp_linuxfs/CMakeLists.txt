@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "mp_linuxfs.c" "mp_crypt.c"
     INCLUDE_DIRS "include"
-    REQUIRES mp_core wolfssl__wolfssl
+    REQUIRES mp_core wolfssl
 )
 
 # wolfSSL user_settings.h config (same knob as mp_ssh_server/mp_ctl).

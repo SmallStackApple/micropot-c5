@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "mp_ctl.c"
     INCLUDE_DIRS "include"
-    REQUIRES mp_core mp_cfg mp_log mp_stack419 mp_linekit wolfssl__wolfssl esp_timer heap lwip esp_app_format esp_system
+    REQUIRES mp_core mp_cfg mp_log mp_stack419 mp_linekit wolfssl esp_timer heap lwip esp_app_format esp_system
     PRIV_REQUIRES esp_wifi mp_ssh_server
 )
 

@@ -94,9 +94,11 @@ Set at least the network interface, WiFi credentials when used, collector addres
 *MicroPot-C5 honeypot*. On Windows, replace the serial device with the board's
 COM port, for example `idf.py -p COM5 flash monitor`.
 
-`idf.py build` downloads the pinned wolfSSL/wolfSSH components and applies the
-registry patches through `tools/patch_wolfssl.cmake`. If
-`managed_components/` is deleted, run `idf.py reconfigure`.
+wolfSSL is pinned as a Git submodule at `third_party/wolfssl`; wolfSSH remains
+an ESP-IDF managed component. After cloning, initialize the submodule with
+`git submodule update --init --recursive`, then run `idf.py build`. The CMake
+configure step applies `tools/patch_wolfssh.cmake`. If `managed_components/`
+is deleted, run `idf.py reconfigure`.
 
 ## Network interfaces and W5500
 

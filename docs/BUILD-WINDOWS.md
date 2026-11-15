@@ -4,9 +4,9 @@ Native Windows 10/11 x64 is supported for the firmware build, flashing and
 the Python PC tools. The host unit tests are POSIX-only; run those in WSL2
 (see the bottom of this page).
 
-The build does **not** need Git Bash, `sh`, `sed`, MSYS2 or WSL. The
-wolfSSL/wolfSSH registry patches are applied by a CMake script
-(`tools/patch_wolfssl.cmake`) during the normal CMake configure step.
+The build does **not** need Git Bash, `sh`, `sed`, MSYS2 or WSL. wolfSSL is
+provided by the pinned `third_party/wolfssl` Git submodule; wolfSSH remains a
+managed component and its compatibility patch is applied during configure.
 
 ## 1. Prerequisites
 
@@ -42,27 +42,16 @@ New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem `
 
 ```powershell
 cd C:\esp\micropot-c5
+git submodule update --init --recursive
 
 idf.py set-target esp32c5      # first time only
 idf.py build
 ```
 
-On the first build the component manager downloads `managed_components/`
-and the top-level `CMakeLists.txt` runs `tools/patch_wolfssl.cmake`. You do
-not need to run any patch script manually. If the patch script reports an
-anchor error, the wolfSSL/wolfSSH versions have drifted: keep the exact
-versions pinned in `main/idf_component.yml` (or update the patch script).
-
-The pinned wolfSSL 5.8.2~1 predates both ESP-IDF 6.1 and the ESP32-C5, so
-the script also makes it build on this target:
-
-- ESP-IDF 6.1 compiles C as `gnu23`, where `thread_local` is a keyword;
-  the `esp_sdk_mem_lib.c` enum member is renamed.
-- `esp32_util.c` gets an ESP32-C5 watchdog branch so it uses
-  `esp_task_wdt_*()` instead of the ESP32/S2-only `rtc_wdt_*()`.
-- `user_settings.h` gets an ESP32-C5 branch that defines `WOLFSSL_ESP32`
-  (software crypto only). Without it `random.c` provides no
-  `wc_GenerateSeed()` and the link fails.
+wolfSSL is pinned at commit `3dcc8acc7da2b509b3b3bff609fd56bf708ab3d8` and
+already includes ESP32-C5 support. The component adapter compiles the upstream
+memory diagnostics file as GNU C17 because ESP-IDF 6.1 otherwise treats its
+`thread_local` identifier as a C23 keyword.
 
 If you ever delete `managed_components/`, re-run:
 
@@ -160,22 +149,23 @@ regression and hardware checks are described in
 
 ## 7. Shell helpers
 
-Only these scripts remain POSIX shell:
+Only these helper scripts remain POSIX shell:
 
 - `tools/gen_host_keys.sh` — host keys are committed, so this is only
   needed when regenerating them.
 - `tools/fingerprint_check.sh` — needs nmap; `-O` needs Npcap and an
   Administrator shell on Windows.
+- `tools/patch_wolfssh.sh` — optional manual wrapper; normal builds run the
+  CMake implementation (`tools/patch_wolfssh.cmake`) directly.
 
-Run them from WSL2 or Git Bash. `tools/patch_wolfssl.sh` is only a
-compatibility wrapper around the CMake implementation.
+Run them from WSL2 or Git Bash. The normal build does not need either shell.
 
 ## 8. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| `sh: not found`, `sed: command not found` during configure | an old checkout still runs the shell patch script; update to the CMake hook (`tools/patch_wolfssl.cmake`) |
-| `patch_wolfssl: anchor not found` | wolfSSL/wolfSSH version drift; restore the pinned versions in `main/idf_component.yml` or update the anchors |
+| `wolfSSH rsa-sha2-512 patch anchor is missing` | wolfSSH version drift; restore the pinned 1.4.20 version or update `tools/patch_wolfssh.cmake` |
+| `wolfSSL submodule is missing` | run `git submodule update --init --recursive` |
 | `No such file or directory: .../managed_components/...` | dependencies were deleted; run `idf.py reconfigure` |
 | `FileNotFoundError` / path too long | move the project to a short path and enable long paths |
 | `could not open port COMx` | another monitor is open, or the wrong COM port is selected |

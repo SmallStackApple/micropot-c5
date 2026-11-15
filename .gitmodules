@@ -1,0 +1,3 @@
+[submodule "micropot-wolfssl"]
+	path = third_party/wolfssl
+	url = https://github.com/SmallStackApple/wolfssl.git

@@ -34,17 +34,9 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.4.20
-  wolfssl/wolfssl:
-    component_hash: 4d619e882c19d967bbaa53302e3bd2bdb8c611b5efb13302171aace809fccfdf
-    dependencies: []
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 5.8.2~1
 direct_dependencies:
 - espressif/w5500
 - wolfssl/wolfssh
-- wolfssl/wolfssl
-manifest_hash: 08b7838769cf865278661b6e91253bb046218a457f48584029de6e3f0fe55689
+manifest_hash: f8b219baab417997e1f8b6141ba23c092446f36ad2c2a2d6ba1c34dd4dbbef36
 target: esp32c5
 version: 3.0.0
