@@ -129,7 +129,7 @@ Keys marked `needs_reboot` are stored remotely but applied only after the
 | `log.console`, `perf.int_s`, `perf.heap_kb` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
 | `cred.root`, `cred.admin` (shadow re-hashes on change) | `persona` (empty = Kconfig default) |
 | `ctl.psk`, `ctl.admin` | `port.telnet`, `port.http`, `port.ssh`, `port.ftp` |
-| `ssh.preauth_max` (1–8 KEX concurrency gate) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |
+| `ssh.preauth_max` (1–8 pre-auth connections; KEX compute is serialized) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |
 | `sess.idle_s` (0 = disabled) | `log.host`, `log.port`, `log.tcp` |
 | `probe.enabled` (default off), `probe.int_s` | `log.queue` (8–128), `log.ring` (SPIFFS spillover) |
 | | `stack.tcbs`, `stack.synrecv`, `stack.rx_cap`, `stack.tx_cap` |

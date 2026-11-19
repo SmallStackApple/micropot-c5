@@ -17,6 +17,8 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include <wolfssl/ssl.h>
 #include <wolfssh/ssh.h>
@@ -63,10 +65,11 @@ static const char s_key_list[] =
     "ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa";
 
 static WOLFSSH_CTX *s_ctx;
+static SemaphoreHandle_t s_kex_mutex;
 
 /* OpenSSH MaxStartups-style early drop, but for a real reason here:
  * each in-flight KEX wants tens of KiB (RSA tfm bignums, wolfSSH IO
- * buffers, the conn task's 8 KiB stack) and hydra -t 8 drove the heap
+ * buffers, the conn task's 16 KiB stack) and hydra -t 8 drove the heap
  * minimum to 7 KiB. Past the cap the connection closes before the
  * banner, exactly like an overloaded sshd (clients and hydra just
  * retry, which is what real scans look like too). The cap is the
@@ -75,7 +78,7 @@ static WOLFSSH_CTX *s_ctx;
 static const mp_cfg_key_t s_cfg_keys[] = {
     { .key = "ssh.preauth_max", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 3 },
       .u32_min = 1, .u32_max = 8, .group = "resources",
-      .description = "Global concurrent SSH key-exchange gate", .advanced = true },
+      .description = "Global pre-auth SSH connection cap (KEX is serialized)", .advanced = true },
 };
 static bool s_cfg_registered;
 static volatile int s_preauth;
@@ -288,7 +291,12 @@ static void sshd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
                            (int64_t)PREAUTH_GRACE_MS * 1000;
         int r;
         for (;;) {
+            /* Connections stay concurrent, but serialize each compute segment.
+             * The C5 RSA peripheral and its software fallback must not run
+             * concurrently, and blocking peer tasks lets the idle task run. */
+            xSemaphoreTake(s_kex_mutex, portMAX_DELAY);
             r = wolfSSH_accept(c.ssh);
+            xSemaphoreGive(s_kex_mutex);
             if (r == WS_SUCCESS) {
                 break;
             }
@@ -338,6 +346,13 @@ static esp_err_t sshd_start(mp_service_t *svc)
     if (!s_cfg_registered) {
         mp_cfg_register(s_cfg_keys, sizeof(s_cfg_keys) / sizeof(s_cfg_keys[0]));
         s_cfg_registered = true;
+    }
+    if (!s_kex_mutex) {
+        s_kex_mutex = xSemaphoreCreateMutex();
+        if (!s_kex_mutex) {
+            ESP_LOGE(TAG, "failed to create KEX mutex");
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     const mp_sshd_behavior_t *b =

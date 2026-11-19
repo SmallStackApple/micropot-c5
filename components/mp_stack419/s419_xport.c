@@ -30,7 +30,7 @@ static const char *TAG = "s419_xport";
  * snprintf adds a fat frame on top — 4KB overflowed under nmap -sV. The
  * task only touches the s419 TCBs (already PSRAM) and sockets, so the
  * stack itself can live in PSRAM too (freed by vTaskDeleteWithCaps). */
-#define S419_CONN_TASK_STACK 8192
+#define S419_CONN_TASK_STACK 16384
 #define S419_CONN_TASK_PRIO  5
 #define S419_TASK_CAPS       MALLOC_CAP_SPIRAM
 

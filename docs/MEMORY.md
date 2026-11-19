@@ -59,7 +59,7 @@ PSRAM-backed configuration table (`build`, ESP32-C5, local sdkconfig):
 |----------|------|-------|-------|
 | Runtime configuration slots | 512 × ~156 B ≈ 80 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
 | lwIP connection task stack | 4 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps` |
-| s419 connection task stack | 8 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`, same mechanism |
+| s419 connection task stack | 16 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`; sized for wolfSSL RSA hardware-modexp call frames |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |
 | UDP listener task stack | 4 KB × listener | **PSRAM** | future UDP application services |
 | event queue | 24 × `sizeof(mp_evt_t)` ≈ 11 KB | **PSRAM** | `xQueueCreateWithCaps`, bounded drop-on-full |

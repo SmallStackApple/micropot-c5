@@ -361,8 +361,8 @@
 #endif
 /* See below for chipset detection from sdkconfig.h */
 
-/* when you want to use SINGLE THREAD. Note Default ESP-IDF is FreeRTOS */
-#define SINGLE_THREADED
+/* ESP-IDF is FreeRTOS and this application runs concurrent SSH tasks. */
+/* #define SINGLE_THREADED */
 
 /* Small session cache saves a lot of RAM for ClientCache and SessionCache.
  * Memory requirement is about 5KB, otherwise 20K is needed when not specified.
@@ -774,9 +774,12 @@
 #elif defined(CONFIG_IDF_TARGET_ESP32C5)
     #define WOLFSSL_ESP32
     /* wolfSSL HW Acceleration supported on ESP32-C5. Uncomment to disable: */
-    /* The C5 RSA engine times out on SSH DH modular exponentiation. Keep
-     * the other accelerators enabled and use wolfCrypt fast math for DH. */
-    #define NO_WOLFSSL_ESP32_CRYPT_RSA_PRI_EXPTMOD
+    /* Small public exponents are faster in software. Aliased C5 modular
+     * exponentiation (X == Z) is handled separately in esp32_mp.c. */
+    #undef  ESP_RSA_EXPT_YBITS
+    #define ESP_RSA_EXPT_YBITS 32
+
+    /*  #define NO_WOLFSSL_ESP32_CRYPT_RSA_PRI_EXPTMOD */
 
     /*  #define NO_ESP32_CRYPT                 */
     /*  #define NO_WOLFSSL_ESP32_CRYPT_HASH    */
