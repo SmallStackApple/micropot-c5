@@ -428,6 +428,78 @@ static void cmd_personas(jw_t *w, size_t offset)
     jw_raw(w, "}");
 }
 
+static void cmd_instances(jw_t *w, size_t offset)
+{
+    jw_raw(w, "{\"v\":1,\"items\":[");
+    bool first = true;
+    size_t next = 0;
+    size_t total = mp_persona_count() * MP_REGISTRY_PERSONA_SLOTS;
+    for (size_t pos = offset; pos < total; pos++) {
+        const mp_persona_t *p = mp_persona_by_index(
+            pos / MP_REGISTRY_PERSONA_SLOTS);
+        size_t slot = pos % MP_REGISTRY_PERSONA_SLOTS;
+        mp_registry_binding_t b;
+        if (!mp_registry_resolve_service_at(p, slot, &b)) continue;
+        size_t saved_len = w->len;
+        bool saved_ok = w->ok;
+        if (!first) jw_raw(w, ",");
+        jw_raw(w, "{\"persona\":"); jw_str(w, p->id);
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), ",\"slot\":%u,\"kind\":", (unsigned)slot);
+        jw_raw(w, tmp); jw_str(w, b.kind);
+        jw_raw(w, ",\"id\":");
+        jw_str(w, b.release ? b.release->id : b.ops->name);
+        jw_raw(w, ",\"engine\":"); jw_str(w, b.ops->name);
+        jw_raw(w, ",\"version\":");
+        jw_str(w, b.release ? b.release->version : "");
+        snprintf(tmp, sizeof(tmp), ",\"port\":%u}", (unsigned)b.port);
+        jw_raw(w, tmp);
+        if (!w->ok || w->len + 32 >= w->cap) {
+            w->len = saved_len;
+            w->ok = saved_ok;
+            w->buf[w->len] = '\0';
+            next = pos;
+            break;
+        }
+        first = false;
+    }
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "],\"next\":%u}", (unsigned)next);
+    jw_raw(w, tmp);
+}
+
+static void cmd_services(jw_t *w, size_t offset)
+{
+    jw_raw(w, "{\"v\":1,\"items\":[");
+    bool first = true;
+    size_t next = 0;
+    for (size_t i = offset; i < mp_registry_release_count(); i++) {
+        const mp_service_release_t *r = mp_registry_release_at(i);
+        size_t saved_len = w->len;
+        bool saved_ok = w->ok;
+        if (!first) jw_raw(w, ",");
+        jw_raw(w, "{\"id\":"); jw_str(w, r->id);
+        jw_raw(w, ",\"kind\":"); jw_str(w, r->kind);
+        jw_raw(w, ",\"engine\":"); jw_str(w, r->ops->name);
+        jw_raw(w, ",\"version\":"); jw_str(w, r->version);
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), ",\"port\":%u,\"multi\":%d}",
+                 (unsigned)r->default_port, r->multi_instance ? 1 : 0);
+        jw_raw(w, tmp);
+        if (!w->ok || w->len + 32 >= w->cap) {
+            w->len = saved_len;
+            w->ok = saved_ok;
+            w->buf[w->len] = '\0';
+            next = i;
+            break;
+        }
+        first = false;
+    }
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "],\"next\":%u}", (unsigned)next);
+    jw_raw(w, tmp);
+}
+
 /* ------------------------------------------------------------- dispatcher */
 
 /* @return 0 ok, 1 reboot requested (reply already composed) */
@@ -573,6 +645,29 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
         }
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
         cmd_personas(&rw, offset);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
+    } else if (strcmp(cmd, "services") == 0 ||
+               strcmp(cmd, "instances") == 0) {
+        size_t offset = 0;
+        size_t count = strcmp(cmd, "services") == 0
+                           ? mp_registry_release_count()
+                           : mp_persona_count() * MP_REGISTRY_PERSONA_SLOTS;
+        const char *offset_text = v[0] ? v : k;
+        if (offset_text[0]) {
+            char *end = NULL;
+            unsigned long parsed = strtoul(offset_text, &end, 10);
+            if (!end || *end || parsed >= count) {
+                err = "invalid offset";
+                goto reply;
+            }
+            offset = (size_t)parsed;
+        }
+        jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
+        if (strcmp(cmd, "services") == 0) cmd_services(&rw, offset);
+        else cmd_instances(&rw, offset);
         if (!rw.ok) {
             err = "reply too large";
             goto reply;

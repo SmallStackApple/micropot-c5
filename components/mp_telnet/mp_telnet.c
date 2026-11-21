@@ -60,7 +60,7 @@ static void telnet_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
 {
     mp_service_t *svc = (mp_service_t *)arg;
     const mp_telnet_behavior_t *b =
-        svc->brand ? mp_brand_behavior(svc->brand, "telnet") : NULL;
+        mp_service_behavior(svc);
     if (!b) {
         return;
     }
@@ -222,7 +222,7 @@ done:
 
 static esp_err_t telnet_start(mp_service_t *svc)
 {
-    if (!svc->brand || !mp_brand_behavior(svc->brand, "telnet")) {
+    if (!mp_service_behavior(svc)) {
         ESP_LOGE(TAG, "brand '%s' has no telnet behaviour",
                  svc->brand ? svc->brand->meta->id : "(null)");
         return ESP_ERR_NOT_SUPPORTED;

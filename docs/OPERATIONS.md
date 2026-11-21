@@ -165,6 +165,65 @@ brand, preferring `httpd/sshd` over legacy `http/ssh` on Linux. `minimal`
 keeps HTTP for embedded devices and SSH for Linux. Explicit per-service
 switches still win over the selected preset.
 
+### Device slots and independent service releases
+
+The Web UI's **Slots** tab treats the primary address and `vdev1..7` as device
+slots. A slot composes three independent choices:
+
+- **Identity:** brand, hostname and credentials. The brand does not select the
+  service implementation.
+- **Wire profile:** the L3/L4 fingerprint and its optional overrides.
+- **Service instances:** an implementation/version and a listening port.
+
+Built-in personas remain reference configurations: their recommended services,
+ports and identity are used unless explicitly overridden. Use **Restore
+reference configuration** to reapply `recommended` and clear extra services.
+Custom `u1`..`u4` profiles can be staged before they are enabled or bound to a
+slot. All of these changes are reboot-applied.
+
+The service catalog is identity-independent. A release spec is
+`implementation[@version]`; omitting the version selects the reference release.
+Built-in examples include Apache `2.4.38`/`2.4.49`, OpenSSH
+`7.9p1`/`8.4p1`, Dropbear `2012.55`/`2014.63` and vsftpd `3.0.3`. Release
+profiles describe the behaviour exposed by the shared protocol engine; an
+alternate version is not a claim to reproduce every internal change or
+vulnerability of that upstream release.
+
+The four legacy provider keys remain the first four service slots. Four extra
+bounded slots per persona allow repeated protocol kinds:
+
+```text
+set u1.http apache@2.4.38
+set u1.http.port 8080
+set u1.s1 apache@2.4.49
+set u1.s1.port 8081
+set u1.s2 openssh@7.9p1
+set u1.s2.port 2222
+set u1.s3 openssh@8.4p1
+set u1.s3.port 2223
+reboot
+```
+
+For every persona, `s1..s4` accepts a release spec and `s1.port..s4.port`
+accepts `0..65535`; zero inherits `port.<kind>` and then the release default.
+An empty spec disables the extra slot. Existing `brand[/behaviour]` values and
+NVS data retain their old meaning, and upgrading does not add listeners unless
+an extra slot is configured.
+
+Use `services` to inspect the paged release catalog and `instances` to inspect
+resolved instances (including repeated kinds). Both replies contain `items` and
+`next`; pass `next` back as the value until it is zero. The serial `services`
+command prints the same catalog, while `personas` displays all eight possible
+service slots per profile.
+
+There are deliberate resource and provider boundaries: at most 24 service
+instances can start globally, `(vaddr, port)` conflicts are rejected, and the
+stack419 listener budget also applies. The legacy `mp_http_ui` providers are
+single-instance and primary-address-only. Real SSH instances now own separate
+wolfSSH contexts, protocol identifiers and host-key settings; the global KEX
+mutex and pre-auth ceiling still protect shared memory. FTP control listeners
+can be repeated, but all instances share the bounded PASV pool.
+
 ### Custom personas and cross-brand services
 
 `u1`..`u4` are independent, reboot-applied persona slots. They are always
@@ -201,8 +260,8 @@ A provider is `brand` or `brand/behaviour`. Without a suffix, the registry
 prefers `httpd`/`sshd` when available, otherwise the brand's native
 implementation. An empty provider disables that service for a custom profile;
 for built-in profiles it keeps the existing recommended/preset behaviour.
-Using the same service kind twice is rejected by the fixed four-kind model;
-choose one implementation per protocol. `uN.id` and `persona` may be staged
+These canonical keys select one implementation per protocol; use `s1..s4`
+when the same protocol kind needs additional instances. `uN.id` and `persona` may be staged
 together: the staged enabled id is accepted and becomes active on the next
 boot.
 
@@ -255,9 +314,10 @@ python3 tools/micropotctl.py --host <mgmt-ip> --psk ... preset ipcam-01 minimal
 python3 tools/micropotctl.py --host <mgmt-ip> --psk ... set cam.fp.ttl 32
 ```
 
-`schema` returns `items` and a numeric `next` registry offset; pass `next` as
-the second argument until it is zero. `personas` uses the same paged shape:
-pass its numeric `next` as the optional offset. `list` without a prefix
+`schema`, `personas`, `services` and `instances` return `items` and a numeric
+`next` offset; pass `next` back until it is zero. `services` lists available
+implementation/version releases and `instances` lists resolved per-persona
+service slots. `list` without a prefix
 retains its legacy global-only response so existing Web/UDP clients do not
 overflow. Use `list cam.` to inspect one persona namespace. Secrets remain
 redacted in `list`, `schema`, audit events and logs.

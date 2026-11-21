@@ -195,7 +195,7 @@ static esp_err_t http_start(mp_service_t *svc)
         return ESP_ERR_NOT_SUPPORTED;
     }
     const mp_http_behavior_t *behavior =
-        svc->brand ? mp_brand_behavior(svc->brand, "http") : NULL;
+        mp_service_behavior(svc);
     if (!behavior) {
         ESP_LOGE(TAG, "brand '%s' has no http behaviour",
                  svc->brand ? svc->brand->meta->id : "(null)");

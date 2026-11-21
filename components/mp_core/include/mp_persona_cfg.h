@@ -31,9 +31,9 @@ bool mp_persona_service_enabled(const mp_persona_t* p, const char* service);
 uint16_t mp_persona_service_port(const mp_persona_t* p, const char* service,
                                  uint16_t fallback);
 
-/* Cross-brand service selection. @p kind is telnet/http/ssh/ftp. A provider
- * value is either "brand" (preferred implementation) or "brand/behaviour"
- * (for example "linux_419/sshd"). Empty means the profile's native brand. */
+/* Service selection. @p kind is telnet/http/ssh/ftp. Legacy values are
+ * "brand" or "brand/behaviour"; identity-independent catalog values are
+ * "implementation[@version]". Empty means the profile's native brand. */
 const char* mp_persona_service_provider(const mp_persona_t* p, const char* kind,
                                         char* buf, size_t cap);
 uint16_t mp_persona_kind_port(const mp_persona_t* p, const char* kind,

@@ -27,7 +27,7 @@ idf.py size
 These figures are a phase-1 reference, not a current firmware measurement.
 Run `idf.py size` after dependency or memory-layout changes and update the
 table deliberately rather than treating it as a live budget. The expanded
-`MP_CFG_MAX_KEYS = 512` is allocated once from PSRAM by the ESP backend; host
+`MP_CFG_MAX_KEYS = 640` is allocated once from PSRAM by the ESP backend; host
 tests fall back to `calloc`. Four custom persona profiles each expose
 service-provider, identity, network and fingerprint metadata even while the
 slot is disabled, so the larger table is intentional. If PSRAM allocation
@@ -57,7 +57,7 @@ PSRAM-backed configuration table (`build`, ESP32-C5, local sdkconfig):
 
 | Consumer | Size | Where | Notes |
 |----------|------|-------|-------|
-| Runtime configuration slots | 512 × ~156 B ≈ 80 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
+| Runtime configuration slots | 640 × ~156 B ≈ 98 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
 | lwIP connection task stack | 4 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps` |
 | s419 connection task stack | 16 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`; sized for wolfSSL RSA hardware-modexp call frames |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |

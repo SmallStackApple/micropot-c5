@@ -141,6 +141,24 @@ The GPIO defaults are examples; record the actual SPI wiring and clock with
 hardware results. Host tests cannot validate W5500 SPI, link recovery, netif
 binding or source-interface selection.
 
+## Device slots and service releases
+
+1. Upgrade a device with existing `persona`, `vdevN.*` and canonical provider
+   overrides. Before adding `sN` values, confirm the listener set and golden
+   behaviour are unchanged.
+2. In the Web UI, stage a disabled custom persona and bind it to a virtual slot
+   in the same reboot cycle. Verify duplicate alias, management-address and
+   empty-persona rejection before saving.
+3. Configure two Apache releases on two ports of one persona, plus OpenSSH
+   7.9p1 and 8.4p1 on two other ports. Reboot and verify each listener uses its
+   own pages, headers, SSH protocol identifier and host-key context.
+4. Run `services` and page through `instances`; confirm repeated kinds and all
+   non-empty slots are represented. Confirm `personas.services` retains its
+   legacy object shape for older clients.
+5. Check duplicate `(vaddr, port)` rejection, the 24-instance ceiling, FTP PASV
+   on repeated control listeners, and explicit rejection of a second
+   single-instance `mp_http_ui` provider.
+
 ## Golden event-stream regression
 
 This check needs hardware. Capture equivalent interactions with old and new

@@ -57,7 +57,18 @@ runtime `vdev1..7.ip` and `vdev1..7.persona` keys. Alias changes require a
 reboot. Keep aliases outside the DHCP pool so the primary lease cannot
 collide with an alias.
 
-Persona (L7 identity) and wire profile (L3/L4 behaviour) are independent.
+Persona identity (brand/hostname/credentials), service releases and wire
+profile (L3/L4 behaviour) are independent. The Web UI's slot editor composes
+them without making the device brand choose the service implementation. Each
+persona retains its four legacy canonical service bindings and adds `s1..s4`
+for identity-independent `implementation[@version]` instances. Multiple HTTP,
+SSH, Telnet or FTP instances may therefore use different ports, subject to the
+24-instance/listener budgets and provider capabilities.
+
+Built-in personas are reference configurations. Release ids include `apache`
+(2.4.38 and 2.4.49), `openssh` (7.9p1 and 8.4p1), `dropbear` (2012.55 and
+2014.63) and `vsftpd` (3.0.3). These are behaviour profiles for the existing
+protocol engines, not complete emulations of every upstream release difference.
 Mixing brand vendors on one MAC is allowed but emits a narrative-coherence
 warning at boot because the network sees one multi-identity host.
 
@@ -167,9 +178,10 @@ for the planned writable overlay behind `mpfs_overlay_*`.
   Linux provider share hostnames, files and the generated `/etc/shadow`
   template, although authentication and event attribution remain persona
   scoped.
-- The wolfSSH server context is provider-global, so concurrent Linux `sshd`
-  instances share host keys and the first configured protocol banner. Banner
-  SSH and all other portable services resolve identity per connection.
+- Each real `sshd` instance owns its wolfSSH context, host-key selection and
+  protocol banner. KEX serialization, pre-auth limits, the FTP PASV pool and
+  the fake filesystem remain shared resources rather than fully isolated
+  per-service sandboxes.
 - FTP PASV uses a fixed four-port pool (40021–40024), not kernel ephemeral
   ports.
 - UDP collector transport cannot detect a silently dead collector; see

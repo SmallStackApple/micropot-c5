@@ -212,8 +212,6 @@ static int cmd_schema(int argc, char **argv)
 static int cmd_personas(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    size_t n_kinds = 0;
-    const char *const *kinds = mp_registry_service_kinds(&n_kinds);
     for (size_t i = 0; i < mp_persona_count(); i++) {
         const mp_persona_t *p = mp_persona_by_index(i);
         char host[MP_CFG_STR_MAX + 1], wire[MP_CFG_STR_MAX + 1], preset[16];
@@ -233,15 +231,30 @@ static int cmd_personas(int argc, char **argv)
                wmac[0] ? wmac : "auto", emac[0] ? emac : "auto");
         printf("  services:");
         bool any = false;
-        for (size_t k = 0; k < n_kinds; k++) {
+        for (size_t slot = 0; slot < MP_REGISTRY_PERSONA_SLOTS; slot++) {
             mp_registry_binding_t b;
-            if (mp_registry_resolve_service(p, kinds[k], &b)) {
-                printf(" %s=%s@%s:%u", b.kind, b.ops->name,
-                       b.brand->meta->id, b.port);
+            if (mp_registry_resolve_service_at(p, slot, &b)) {
+                printf(" [%u]%s=%s", (unsigned)slot, b.kind,
+                       b.release ? b.release->id : b.ops->name);
+                if (b.release) printf("@%s", b.release->version);
+                printf(":%u", b.port);
                 any = true;
             }
         }
         printf("%s\n", any ? "" : " (none)");
+    }
+    return 0;
+}
+
+static int cmd_services(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    for (size_t i = 0; i < mp_registry_release_count(); i++) {
+        const mp_service_release_t *r = mp_registry_release_at(i);
+        printf("%-20s %-6s %-16s port=%u multi=%s\n", r->id, r->kind,
+               r->version, (unsigned)r->default_port,
+               r->multi_instance ? "yes" : "no");
     }
     return 0;
 }
@@ -399,7 +412,8 @@ static const command_t s_commands[] = {
     {"unset", " <key>", "restore the registered default", cmd_unset, 2, 2},
     {"list", " [prefix] [--overrides]", "list keys; *=override, [reboot]=restart needed", cmd_list, 1, 3},
     {"schema", " [prefix]", "types, defaults and constraints", cmd_schema, 1, 2},
-    {"personas", "", "effective personas and services", cmd_personas, 1, 1},
+    {"personas", "", "effective personas and service instances", cmd_personas, 1, 1},
+    {"services", "", "identity-independent service/version catalog", cmd_services, 1, 1},
     {"preset", " <persona-id> <recommended|minimal|full>", "apply a persona preset after reboot", cmd_preset, 3, 3},
     {"reset", " CONFIRM", "erase all overrides", cmd_reset, 1, 2},
     {"status", "", "device, network and heap snapshot", cmd_status, 1, 1},

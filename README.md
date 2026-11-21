@@ -12,7 +12,10 @@ aliases, while streaming structured JSON events to a PC collector.
 
 - HIKVISION camera, TP-LINK router, HP printer and generic Linux 4.19 presets
 - Four additional independent custom-persona slots (`u1`..`u4`)
-- Cross-brand service composition: choose a provider per Telnet/HTTP/SSH/FTP
+- Identity-independent service catalog with versioned Apache, OpenSSH,
+  Dropbear, vsftpd and device-specific behaviour profiles
+- Multiple instances of the same service kind on independent ports, with
+  bounded per-persona slots and global resource limits
 - Telnet, HTTP, FTP, banner-only SSH and real SSH-2.0 services
 - WiFi station, W5500 SPI Ethernet, or both interfaces concurrently
 - Up to eight virtual IPv4 devices on the default interface MAC
@@ -38,11 +41,12 @@ aliases, while streaming structured JSON events to a PC collector.
 ## Architecture
 
 ```
- brands / personas             protocol services
+ device slots                  service release catalog
 +-------------------+         +---------------------------+
-| mp_brand_*        |-------->| telnet / HTTP / FTP / SSH |
-| behaviour tables  |         | brand-agnostic interpreters |
-+-------------------+         +-------------+-------------+
+| identity + wire   |         | implementation + version  |
+| + service slots   |-------->| telnet / HTTP / FTP / SSH |
++-------------------+         | brand-agnostic engines    |
+                              +-------------+-------------+
                                             |
                                   +---------v----------+
                                   | mp_core / mp_xport |

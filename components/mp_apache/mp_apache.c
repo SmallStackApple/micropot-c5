@@ -274,7 +274,7 @@ static void httpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
 {
     mp_service_t *svc = (mp_service_t *)arg;
     const mp_httpd_behavior_t *b =
-        svc->brand ? mp_brand_behavior(svc->brand, "httpd") : NULL;
+        mp_service_behavior(svc);
     if (!b || !b->server_hdr) {
         return;
     }
@@ -445,7 +445,7 @@ static void httpd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
 
 static esp_err_t httpd_start(mp_service_t *svc)
 {
-    if (!svc->brand || !mp_brand_behavior(svc->brand, "httpd")) {
+    if (!mp_service_behavior(svc)) {
         ESP_LOGE(TAG, "brand '%s' has no httpd behaviour",
                  svc->brand ? svc->brand->meta->id : "(null)");
         return ESP_ERR_NOT_SUPPORTED;

@@ -49,6 +49,7 @@ class DeviceStore:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        self.ctl_locks = {}            # name -> management-channel lock
         self.devices = {}              # name -> config dict (psk expanded)
         self.runtime = {}              # name -> live state dict
         self.alerts = []               # recent alerts, newest last
@@ -75,6 +76,7 @@ class DeviceStore:
                 "logs": d.get("logs", "logs"),
             }
             self.devices[dev["name"]] = dev
+            self.ctl_locks[dev["name"]] = threading.Lock()
             self.runtime[dev["name"]] = {
                 "online": False, "status": None, "logstats": None,
                 "last_error": None, "last_seen": None, "fails": 0,
@@ -107,6 +109,7 @@ class DeviceStore:
                 "psk_missing": False,
                 "logs": cfg.get("logs", "logs"),
             }
+            self.ctl_locks.setdefault(name, threading.Lock())
             self.runtime.setdefault(name, {
                 "online": False, "status": None, "logstats": None,
                 "last_error": None, "last_seen": None, "fails": 0,
@@ -120,18 +123,30 @@ class DeviceStore:
             self.save()
 
     def ctl(self, name, cmd, key=None, value=None, timeout=3.0):
-        # Snapshot under the registry lock, then do the network I/O without
-        # holding it. The background poller and HTTP handlers call this
-        # concurrently; micropot_proto serializes the signed ts counter.
+        # Keep each device's signed requests ordered across the background
+        # poller and HTTP handlers. UDP replies and the device's monotonic ts
+        # check must not race with a long paged schema/slots read.
         with self.lock:
             d = self.devices.get(name)
             if d is None:
                 raise CtlError("unknown device")
             d = dict(d)
+            ctl_lock = self.ctl_locks[name]
         if d["psk_missing"]:
             raise CtlError("PSK 来自环境变量但未设置（${...}）")
-        return call(d["host"], d["port"], d["psk"], cmd, key, value,
-                    tcp=(d["proto"] == "tcp"), timeout=timeout)
+        readonly = cmd in {"status", "log.stats", "schema", "personas",
+                           "services", "instances", "list", "get", "ping"}
+        with ctl_lock:
+            for attempt in range(2 if readonly else 1):
+                try:
+                    return call(d["host"], d["port"], d["psk"], cmd, key,
+                                value, tcp=(d["proto"] == "tcp"),
+                                timeout=timeout)
+                except CtlError as e:
+                    transient = str(e).startswith(
+                        ("no reply", "bad reply", "stale ts"))
+                    if attempt or not readonly or not transient:
+                        raise
 
     def alert(self, level, device, msg):
         self._alert_id += 1
@@ -276,6 +291,25 @@ def device_schema(store, name):
     return cfg
 
 
+def device_items(store, name, command):
+    """Collect a paged control reply into one bounded UI snapshot."""
+    items = []
+    offset = 0
+    seen = set()
+    while True:
+        page = store.ctl(name, command, value=str(offset))
+        if not isinstance(page, dict):
+            raise CtlError(f"bad {command} reply")
+        items.extend(page.get("items", []))
+        nxt = int(page.get("next", 0) or 0)
+        if not nxt:
+            return items
+        if nxt in seen:
+            raise CtlError(f"{command} pagination loop")
+        seen.add(nxt)
+        offset = nxt
+
+
 def latest_perf(dev, max_scan=2 * 1024 * 1024):
     """Find the most recent system.perf event in the newest log file.
 
@@ -418,6 +452,14 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     return self._send_json(
                         {"ok": True, "status": result, "logstats": stats})
+                if op == "slots":
+                    return self._send_json({
+                        "ok": True,
+                        "cfg": device_schema(STORE, name),
+                        "personas": device_items(STORE, name, "personas"),
+                        "services": device_items(STORE, name, "services"),
+                        "instances": device_items(STORE, name, "instances"),
+                    })
                 if op == "cfg":
                     return self._send_json(
                         {"ok": True, "cfg": device_schema(STORE, name)})
@@ -497,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                     body = self._body()
                     cmd = body.get("cmd", "")
                     if cmd not in ("set", "unset", "reset", "reboot",
-                                   "log.test"):
+                                   "log.test", "preset"):
                         return self._err("unsupported cmd")
                     result = STORE.ctl(name, cmd, body.get("key"),
                                        body.get("value"))
@@ -626,6 +668,34 @@ tbody tr:hover{background:rgba(79,140,255,.05)}
   background:rgba(79,140,255,.14);color:var(--info);border:1px solid rgba(79,140,255,.3)}
 .chip.hot{background:rgba(245,181,68,.14);color:var(--warn);border-color:rgba(245,181,68,.35)}
 
+/* ---------- slots / persona editor ---------- */
+.slot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:12px;margin-bottom:20px}
+.slot-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.slot-card:hover{transform:none;box-shadow:none}
+.slot-card.primary{border-color:rgba(79,140,255,.5)}
+.slot-card.selected{border-color:var(--accent);box-shadow:0 0 0 2px rgba(79,140,255,.12)}
+.slot-card.disabled{opacity:.7}
+.slot-card .sh{display:flex;align-items:center;gap:8px;margin-bottom:11px}
+.slot-card .sh b{flex:1}
+.slot-card label,.profile-grid label{display:flex;flex-direction:column;gap:4px;color:var(--dim);font-size:12px;margin-top:9px}
+.slot-card input,.slot-card select,.profile-grid input,.profile-grid select{width:100%}
+.slot-card .save{margin-top:12px;display:flex;justify-content:flex-end;gap:7px}
+.slot-steps{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.slot-step{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:7px 12px;color:var(--dim);font-size:12.5px}
+.slot-step b{color:var(--accent);margin-right:5px}
+.profile-advanced{margin:0 18px 14px;border:1px solid var(--line);border-radius:9px;padding:9px 12px}
+.profile-advanced summary{cursor:pointer;color:var(--dim);font-size:12.5px}
+.profile-advanced .profile-grid{padding:8px 0 0}
+.profile-title{font-size:16px}
+.slot-enable{display:flex!important;flex-direction:row!important;align-items:center;gap:7px!important}
+.slot-enable input{width:auto}
+.profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 12px;padding:0 18px 14px}
+.svc-select{min-width:220px}.svc-port{width:100px}
+.svc-empty{color:var(--dim);font-size:12px;padding:10px 18px}
+.section-note{color:var(--dim);font-size:12.5px;padding:12px 18px;border-bottom:1px solid var(--line)}
+.preset-tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-left:auto}
+.preset-tools label{font-size:12px;color:var(--dim);display:flex;gap:5px;align-items:center}
+
 /* ---------- config ---------- */
 .info-ic{display:inline-flex;width:18px;height:18px;border-radius:50%;background:rgba(88,166,255,.16);
   color:var(--info);font-size:11px;align-items:center;justify-content:center;cursor:help;font-style:italic;flex:none}
@@ -744,6 +814,11 @@ const S = {
   view: {kind: "overview"},
   cfg: {},                 // name -> {key: value}
   dirty: {},               // name -> {key: value}
+  slots: {},               // name -> slots API snapshot
+  slotProfile: {},         // name -> selected persona namespace
+  slotSelected: {},        // name -> device slot being edited
+  slotDetailOpen: {},      // name -> show selected slot editor
+  slotSeq: 0,              // invalidate stale slots replies
   log: {file: "", offset: null, events: [], tail: true, fKind: "", fSrc: ""},
   timers: {},
 };
@@ -870,6 +945,10 @@ function keyInfo(k) {
     return {d: "虚拟设备 IP 地址", t: "ip", warn: 1, rb: 1};
   if (/^vdev\d+\.persona$/.test(k))
     return {d: "该虚拟设备使用的 persona（品牌人格）", warn: 1, rb: 1};
+  if (/^[^.]+\.s[1-4]$/.test(k))
+    return {d: "额外服务槽位：实现[@版本]；留空表示未使用。可与旧服务使用相同协议，但端口不能冲突", rb: 1};
+  if (/^[^.]+\.s[1-4]\.port$/.test(k))
+    return {d: "额外服务监听端口；0 表示使用该实现的默认端口（可能沿用全局 port.*）", t: "u32", rb: 1};
   if (/\.(wmac|emac)$/.test(k))
     return {d: "该人格主网口的 MAC 默认值；全局 net.*_mac 优先", t: "mac", warn: 1, rb: 1};
   if (/\.net$/.test(k))
@@ -1046,7 +1125,8 @@ function renderDevice() {
   const d = S.devices.find(x => x.name === S.view.name);
   if (!d) return go({kind: "overview"});
   const tabs = [["status", "📈 概览"], ["logs", "📜 事件日志"],
-                ["config", "⚙️ 配置"], ["ops", "🛠 操作"]];
+                ["slots", "🧩 槽位"], ["config", "⚙️ 配置"],
+                ["ops", "🛠 操作"]];
   $("#main").innerHTML = `<div class="view">
     <h1>${esc(d.name)}
       <span class="chip ${d.online?"":"hot"}" style="vertical-align:4px;margin-left:8px">
@@ -1058,7 +1138,7 @@ function renderDevice() {
             onclick="go({kind:'device',name:'${esc(d.name)}',tab:'${k}'})">${label}</div>`).join("")}
     </div>
     <div id="dev-body"></div></div>`;
-  ({status: renderDevStatus, logs: renderDevLogs,
+  ({status: renderDevStatus, logs: renderDevLogs, slots: renderDevSlots,
     config: renderDevConfig, ops: renderDevOps})[S.view.tab]();
 }
 
@@ -1224,6 +1304,425 @@ function paintLogs() {
      <span class="chip" title="来源 IP 排行">${top(srcs, 3) || "—"}</span>`;
 }
 
+/* ---- tab: slots / persona profiles ---- */
+const SLOT_KINDS = ["telnet", "http", "ssh", "ftp"];
+const SLOT_KIND_LABEL = {telnet: "Telnet", http: "HTTP 网站", ssh: "SSH 远程终端", ftp: "FTP 文件服务"};
+const SLOT_TEMPLATE_LABEL = {"ipcam-01": "Hikvision 摄像头", "router-01": "TP-LINK 路由器",
+  "printer-01": "HP 打印机", "linux-419": "Linux 4.19 主机"};
+const slotTemplateLabel = id => SLOT_TEMPLATE_LABEL[id] || id;
+const SLOT_SERVICE_LABEL = {apache: "Apache", openssh: "OpenSSH", vsftpd: "vsftpd",
+  dropbear: "Dropbear", "openssh-banner": "OpenSSH（仅横幅）", boa: "Boa",
+  "linux-telnet": "Linux Telnet", "hikvision-telnet": "Hikvision Telnet",
+  "tplink-telnet": "TP-LINK Telnet", "hp-jetdirect": "HP JetDirect",
+  "tplink-http": "TP-LINK Web", "hp-http": "HP Web"};
+const slotServiceName = id => SLOT_SERVICE_LABEL[id] || id;
+const slotSpec = s => `${s.id}${s.version ? "@" + s.version : ""}`;
+const slotURL = name => `/api/dev/${encodeURIComponent(name)}`;
+const slotLabel = i => i === 0 ? "主设备" : `虚拟设备 ${i}`;
+function slotSelectDevice(name, index) {
+  S.slotSelected[name] = index;
+  S.slotDetailOpen[name] = true;
+  const cfg = S.slots[name].cfg;
+  const id = $(`#slot-persona-${index}`)?.value ||
+             (index === 0 ? cfg.persona : cfg[`vdev${index}.persona`]);
+  const p = S.slots[name].personas.find(x => x.id === id) ||
+            S.slots[name].personas.find(x => x.custom && cfg[`${x.ns}.id`] === id);
+  if (p) S.slotProfile[name] = p.ns;
+  document.querySelectorAll(".slot-card").forEach((card, i) =>
+    card.classList.toggle("selected", i === index));
+  paintPersonaEditor(name);
+  $("#profile-editor")?.scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+function slotIPv4(v) {
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(v)) return false;
+  return v.split(".").every(x => Number(x) >= 0 && Number(x) <= 255);
+}
+function slotPersonaOptions(personas, selected, cfg) {
+  return personas.map(p => {
+    const stagedId = p.custom && cfg[`${p.ns}.id`] ? cfg[`${p.ns}.id`] : p.id;
+    const stagedOn = p.custom && cfg[`${p.ns}.enable`] === "true";
+    const flags = [p.custom ? "自定义" : "参考模板",
+      ...(!p.enabled ? [stagedOn ? "重启后启用" : "未启用"] : [])];
+    const renamed = stagedId !== p.id ? `（当前 ${p.id}）` : "";
+    return `<option value="${esc(stagedId)}" ${stagedId === selected ? "selected" : ""}>${esc(slotTemplateLabel(stagedId))}${esc(renamed)} · ${esc(flags.join(" · "))}</option>`;
+  }).join("");
+}
+function slotImplKind(impl) {
+  if (impl === "telnet") return "telnet";
+  if (impl === "http" || impl === "httpd") return "http";
+  if (impl === "ssh" || impl === "sshd") return "ssh";
+  if (impl === "ftp" || impl === "ftpd") return "ftp";
+  return "";
+}
+
+async function renderDevSlots() {
+  const body = $("#dev-body"); if (!body) return;
+  const name = S.view.name, seq = ++S.slotSeq;
+  body.innerHTML = `<div class="empty">正在读取设备槽位与配置方案…</div>`;
+  try {
+    const r = await api(`${slotURL(name)}/slots`);
+    if (seq !== S.slotSeq || S.view.kind !== "device" ||
+        S.view.name !== name || S.view.tab !== "slots") return;
+    S.slots[name] = {cfg: r.cfg || {}, personas: r.personas || [],
+                     services: r.services || [], instances: r.instances || []};
+    const ps = S.slots[name].personas;
+    if (!(name in S.slotSelected)) S.slotSelected[name] = 0;
+    if (!ps.some(p => p.ns === S.slotProfile[name])) {
+      const primary = ps.find(p => p.id === S.slots[name].cfg.persona);
+      S.slotProfile[name] = (primary || ps[0] || {}).ns || "";
+    }
+    paintSlots(name);
+  } catch (e) {
+    if (seq !== S.slotSeq || S.view.kind !== "device" ||
+        S.view.name !== name || S.view.tab !== "slots" || !$("#dev-body")) return;
+    body.innerHTML = `<div class="warnbar">⚠️ 槽位读取失败：${esc(e.message)}</div>
+      <button class="btn" id="slots-retry">重试</button>`;
+    $("#slots-retry").onclick = renderDevSlots;
+  }
+}
+
+function paintSlots(name) {
+  if (S.view.kind !== "device" || S.view.name !== name ||
+      S.view.tab !== "slots") return;
+  const snap = S.slots[name], cfg = snap.cfg, ps = snap.personas;
+  const selected = S.slotSelected[name] ?? 0;
+  const detailButton = i => `<button class="btn sm" data-config-slot="${i}">服务与指纹</button>`;
+  const cards = [];
+  cards.push(`<div class="slot-card primary ${selected === 0 ? "selected" : ""}">
+    <div class="sh"><b>主设备</b><span class="chip">主地址</span></div>
+    <div class="mono" style="color:var(--dim)">IP：由设备网络自动分配</div>
+    <label>设备模板
+      <select id="slot-persona-0">${slotPersonaOptions(ps, cfg.persona || "", cfg)}</select>
+    </label>
+    <div class="save">${detailButton(0)}<button class="btn sm primary" data-save-slot="0">保存</button></div>
+  </div>`);
+  for (let i = 1; i <= 7; i++) {
+    const ip = cfg[`vdev${i}.ip`] || "0.0.0.0", enabled = ip !== "0.0.0.0";
+    cards.push(`<div class="slot-card ${enabled ? "" : "disabled"} ${selected === i ? "selected" : ""}" id="slot-card-${i}">
+      <div class="sh"><b>${slotLabel(i)}</b><span class="chip ${enabled ? "" : "hot"}">${enabled ? "已启用" : "未启用"}</span></div>
+      <label class="slot-enable"><input type="checkbox" id="slot-enabled-${i}" ${enabled ? "checked" : ""}> 启用</label>
+      <label>IP 地址
+        <input class="mono" id="slot-ip-${i}" value="${esc(ip)}" ${enabled ? "" : "disabled"} placeholder="例如 192.168.1.${i + 20}">
+      </label>
+      <label>设备模板
+        <select id="slot-persona-${i}">${slotPersonaOptions(ps, cfg[`vdev${i}.persona`] || cfg.persona || "", cfg)}</select>
+      </label>
+      <div class="save">${detailButton(i)}<button class="btn sm primary" data-save-slot="${i}">保存</button></div>
+    </div>`);
+  }
+  $("#dev-body").innerHTML = `<div class="slot-steps">
+    <div class="slot-step"><b>1</b>选择槽位并设置 IP</div>
+    <div class="slot-step"><b>2</b>选择设备模板</div>
+    <div class="slot-step"><b>3</b>按需添加服务，保存后重启</div></div>
+    <div id="profile-editor"></div>
+    <div class="slot-grid">${cards.join("")}</div>`;
+  for (let i = 1; i <= 7; i++) {
+    $(`#slot-enabled-${i}`).onchange = e => {
+      const input = $(`#slot-ip-${i}`), on = e.target.checked;
+      input.disabled = !on;
+      if (!on) input.value = "0.0.0.0";
+      else if (input.value === "0.0.0.0") input.value = "";
+      $(`#slot-card-${i}`).classList.toggle("disabled", !on);
+      const chip = $(`#slot-card-${i} .chip`);
+      chip.textContent = on ? "已启用" : "未启用";
+      chip.classList.toggle("hot", !on);
+      if (on) input.focus();
+    };
+  }
+  $("#dev-body").querySelectorAll("[data-save-slot]").forEach(b =>
+    b.onclick = () => slotSaveDevice(name, Number(b.dataset.saveSlot)));
+  $("#dev-body").querySelectorAll("[data-config-slot]").forEach(b =>
+    b.onclick = () => slotSelectDevice(name, Number(b.dataset.configSlot)));
+  paintPersonaEditor(name);
+}
+
+function slotReadDevices(name) {
+  const cfg = S.slots[name].cfg, out = [{persona: $("#slot-persona-0").value}];
+  const used = new Map(), mgmt = cfg["mgmt.ip"] || "";
+  for (let i = 1; i <= 7; i++) {
+    const enabled = $(`#slot-enabled-${i}`).checked;
+    const ip = enabled ? $(`#slot-ip-${i}`).value.trim() : "0.0.0.0";
+    const persona = $(`#slot-persona-${i}`).value;
+    if (!persona) throw new Error(`vdev${i} 未选择 persona`);
+    if (enabled) {
+      if (!slotIPv4(ip)) throw new Error(`vdev${i}：IP 格式无效，应为点分四段且每段为 0–255`);
+      if (ip === "0.0.0.0") throw new Error(`vdev${i}：启用时不能使用 0.0.0.0`);
+      if (mgmt && ip === mgmt) throw new Error(`vdev${i}：IP 与 mgmt.ip（${mgmt}）冲突`);
+      if (used.has(ip)) throw new Error(`vdev${i} 与 vdev${used.get(ip)} 的 IP 重复：${ip}`);
+      used.set(ip, i);
+    }
+    out.push({ip, persona});
+  }
+  if (!out[0].persona) throw new Error("主设备未选择 persona");
+  return out;
+}
+async function slotSaveDevice(name, index) {
+  let slots;
+  try { slots = slotReadDevices(name); }
+  catch (e) { return toast("warn", "槽位校验未通过", e.message); }
+  const cfg = S.slots[name].cfg, ops = [];
+  const add = (key, value) => {
+    if (String(cfg[key] ?? "") !== value) ops.push({cmd: "set", key, value});
+  };
+  if (index === 0) add("persona", slots[0].persona);
+  else {
+    add(`vdev${index}.ip`, slots[index].ip);
+    add(`vdev${index}.persona`, slots[index].persona);
+  }
+  await slotRunOps(name, index === 0 ? "主设备槽位" : `vdev${index}`, ops);
+}
+
+function slotServiceModel(p) {
+  const snap = S.slots[S.view.name], cfg = snap.cfg, ns = p.ns;
+  const rows = SLOT_KINDS.map((kind, i) => {
+    const inst = snap.instances.find(x => x.persona === p.id && Number(x.slot) === i);
+    const explicit = cfg[`${ns}.${kind}`] || "";
+    let current = explicit;
+    if (!p.custom && !explicit && !inst) current = "__off__";
+    const native = !p.custom && !explicit;
+    const port = native && inst ? String(inst.port) :
+      String(cfg[`${ns}.${kind}.port`] ?? (inst ? inst.port : ""));
+    return {kind, extra: false, index: i, current, port, inst, native};
+  });
+  for (let n = 1; n <= 4; n++) {
+    const slot = n + 3;
+    const inst = snap.instances.find(x => x.persona === p.id && Number(x.slot) === slot);
+    rows.push({kind: inst ? inst.kind : "", extra: true, index: n, slot,
+      current: cfg[`${ns}.s${n}`] || "", port: String(cfg[`${ns}.s${n}.port`] ?? "0"), inst});
+  }
+  return rows;
+}
+function slotServiceOptions(snap, row, p) {
+  let current = row.current, matched = false;
+  const opts = [];
+  if (row.extra || p.custom) opts.push(`<option value="">— 未使用 / 禁用 —</option>`);
+  else {
+    opts.push(`<option value="" ${current === "" ? "selected" : ""}>模板默认服务</option>`);
+    opts.push(`<option value="__off__" ${current === "__off__" ? "selected" : ""}>禁用此协议服务</option>`);
+  }
+  const catalog = snap.services
+    .filter(s => row.extra ? true : s.kind === row.kind)
+    .slice().sort((a, b) => String(a.kind).localeCompare(String(b.kind)) ||
+      String(a.id).localeCompare(String(b.id)) || String(a.version).localeCompare(String(b.version)));
+  for (const s of catalog) {
+    const spec = slotSpec(s);
+    const selected = !!current && !matched && (current === spec || current === s.id);
+    if (selected) matched = true;
+    opts.push(`<option value="${esc(selected ? current : spec)}" ${selected ? "selected" : ""}>${esc(SLOT_KIND_LABEL[s.kind] || s.kind)} · ${esc(slotServiceName(s.id))} ${esc(s.version || "")}${s.multi ? "" : "（不支持多开）"}</option>`);
+  }
+  if (current && current !== "__off__" && !matched &&
+      !opts.some(o => o.includes(`value="${esc(current)}"`))) {
+    const currentLabel = row.inst
+      ? `${slotServiceName(row.inst.id)} ${row.inst.version || ""}`
+      : current;
+    opts.push(`<option value="${esc(current)}" selected>当前：${esc(currentLabel)}</option>`);
+  }
+  return opts.join("");
+}
+function slotWireOptions(current) {
+  const values = [["", "跟随设备模板"], ["linux419", "Linux 4.19 网络指纹"]];
+  if (current && !values.some(x => x[0] === current)) values.push([current, current]);
+  return values.map(([v, label]) => `<option value="${esc(v)}" ${v === current ? "selected" : ""}>${esc(label)}</option>`).join("");
+}
+function paintPersonaEditor(name) {
+  const box = $("#profile-editor"); if (!box) return;
+  if (!S.slotDetailOpen[name]) { box.innerHTML = ""; return; }
+  const snap = S.slots[name], p = snap.personas.find(x => x.ns === S.slotProfile[name]);
+  if (!p) { box.innerHTML = `<div class="warnbar">设备未返回可用 persona。</div>`; return; }
+  const cfg = snap.cfg, ns = p.ns, custom = !!p.custom;
+  const rows = slotServiceModel(p);
+  const brands = [...new Set(snap.personas.map(x => x.brand).filter(Boolean))];
+  const currentBrand = cfg[`${ns}.brand`] || p.brand || "";
+  const identity = `<div class="profile-grid">
+    <label>显示名称 / 主机名<input id="profile-host" value="${esc(cfg[`${ns}.host`] ?? p.hostname ?? "")}"></label>
+    <label>网络指纹<select id="profile-wire">${slotWireOptions(cfg[`${ns}.wire`] ?? p.wire ?? "")}</select></label>
+  </div>${custom ? `<details class="profile-advanced"><summary>高级身份设置</summary><div class="profile-grid">
+    <label>模板标识<input id="profile-id" class="mono" value="${esc(cfg[`${ns}.id`] || p.id)}"></label>
+    <label>基础品牌<select id="profile-brand">${brands.map(b =>
+      `<option value="${esc(b)}" ${b === currentBrand ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></label>
+    <label>允许设备使用此模板<select id="profile-enable">
+      <option value="true" ${cfg[`${ns}.enable`] === "true" ? "selected" : ""}>是</option>
+      <option value="false" ${cfg[`${ns}.enable`] !== "true" ? "selected" : ""}>否</option>
+    </select></label>
+  </div></details>` : ""}`;
+  const selectedSlot = S.slotSelected[name] ?? 0;
+  box.innerHTML = `<div class="panel">
+    <div class="ph"><b class="profile-title">详细配置 · ${esc(slotLabel(selectedSlot))}</b>
+      <select id="profile-persona" title="选择要编辑的设备模板">${snap.personas.map(x =>
+      `<option value="${esc(x.ns)}" ${x.ns === ns ? "selected" : ""}>${esc(slotTemplateLabel(x.id))}${x.custom ? "（自定义）" : ""}${x.enabled ? "" : "（未启用）"}</option>`).join("")}</select>
+      <div class="preset-tools"><button class="btn sm" id="profile-close">收起</button>
+        <button class="btn sm warn" id="profile-preset">恢复模板默认</button>
+        <button class="btn sm primary" id="profile-save">保存详细配置</button></div>
+    </div>
+    <div class="section-note">设置设备显示名称和网络特征。身份与服务可独立更换，互不影响。</div>
+    ${identity}
+    <div class="section-note"><b>对外服务</b>：选择实现和版本并填写端口。可以运行多个同类服务，但同一设备的端口不能重复。</div>
+    <div style="overflow-x:auto"><table><thead><tr><th>服务</th><th>实现与版本</th>
+      <th>监听端口</th><th></th></tr></thead><tbody>
+      ${rows.map((r, i) => `<tr ${r.extra && !r.current && !r.inst ? `style="display:none" data-empty-extra="${i}"` : ""}>
+        <td>${r.extra ? `额外服务 ${r.index}` : esc(SLOT_KIND_LABEL[r.kind])}</td>
+        <td><select class="svc-select" id="svc-spec-${i}" data-svc="${i}">${slotServiceOptions(snap, r, p)}</select></td>
+        <td><input class="mono svc-port" id="svc-port-${i}" value="${esc(r.port)}" inputmode="numeric" title="额外服务填 0 使用该实现的默认端口"></td>
+        <td><button class="btn sm" data-del-svc="${i}">${r.extra ? "删除" : "禁用"}</button></td>
+      </tr>`).join("")}</tbody></table></div>
+    <div style="padding:12px 18px;border-top:1px solid var(--line)">
+      <button class="btn sm" id="svc-add">＋ 添加服务</button>
+      <span style="color:var(--dim);font-size:12px;margin-left:10px">选择服务后记得保存；所有修改在重启后生效。</span></div>
+    <div id="preset-clear-wrap" style="display:none"><input type="checkbox" id="preset-clear" checked></div>
+  </div>`;
+  $("#profile-persona").onchange = e => {
+    S.slotProfile[name] = e.target.value; paintPersonaEditor(name);
+  };
+  $("#profile-save").onclick = () => slotSavePersona(name);
+  $("#profile-close").onclick = () => { S.slotDetailOpen[name] = false; box.innerHTML = ""; };
+  $("#profile-preset").onclick = () => {
+    const clear = $("#preset-clear").checked;
+    modal({title: "恢复参考配置", level: "warn",
+      body: `将恢复 <b>${esc(slotTemplateLabel(p.id))}</b> 的推荐服务组合。
+        ${clear ? "同时删除额外添加的服务。" : "保留额外添加的服务。"}<br><br>
+        已有手动选择的服务实现可能继续覆盖模板默认值。修改在重启后应用。`,
+      confirmText: "应用参考配置", onConfirm: () => {
+        const ops = [{cmd: "preset", key: p.id, value: "recommended"}];
+        if (clear) for (let n = 1; n <= 4; n++) {
+          ops.push({cmd: "set", key: `${ns}.s${n}`, value: ""});
+          ops.push({cmd: "set", key: `${ns}.s${n}.port`, value: "0"});
+        }
+        slotRunOps(name, `${p.id} 参考配置`, ops);
+      }});
+  };
+  box.querySelectorAll("[data-del-svc]").forEach(b => b.onclick = () => {
+    const i = Number(b.dataset.delSvc), r = rows[i];
+    $(`#svc-spec-${i}`).value = r.extra || custom ? "" : "__off__";
+    if (r.extra) {
+      $(`#svc-port-${i}`).value = "0";
+      b.closest("tr").style.display = "none";
+    }
+  });
+  $("#svc-add").onclick = () => {
+    const i = rows.findIndex(r => r.extra && !$(`#svc-spec-${rows.indexOf(r)}`).value);
+    if (i < 0) return toast("warn", "没有空闲额外服务槽位", "s1..s4 均已使用");
+    const sel = $(`#svc-spec-${i}`);
+    if (sel.options.length > 1) sel.selectedIndex = 1;
+    $(`#svc-port-${i}`).value = "0";
+    sel.closest("tr").style.display = "table-row";
+    sel.focus();
+  };
+}
+
+function slotRelease(snap, spec) {
+  return snap.services.find(s => spec === slotSpec(s)) ||
+    snap.services.find(s => spec === s.id);
+}
+function cfgPort(snap, release) {
+  const value = snap.cfg[`port.${release.kind}`];
+  return value && Number(value) > 0 ? Number(value) : release.port;
+}
+function slotValidateServices(snap, p, models, desired) {
+  const active = [], seenPorts = new Map(), seenSingle = new Map();
+  for (let i = 0; i < desired.length; i++) {
+    const spec = desired[i].spec, portText = desired[i].port.trim(), m = models[i];
+    if (!spec || spec === "__off__") continue;
+    if (!/^\d{1,5}$/.test(portText)) throw new Error(`${m.extra ? "s" + m.index : m.kind}：端口应为整数`);
+    const port = Number(portText);
+    if (port < (m.extra ? 0 : 1) || port > 65535)
+      throw new Error(`${m.extra ? "s" + m.index : m.kind}：端口范围为 ${m.extra ? "0–65535" : "1–65535"}`);
+    const rel = slotRelease(snap, spec) || (m.inst && snap.services.find(s =>
+      s.id === m.inst.id && (!m.inst.version || s.version === m.inst.version)));
+    const fallbackPort = rel ? Number(cfgPort(snap, rel) || rel.port) : 0;
+    const effective = m.extra && port === 0 ? Number(fallbackPort || (m.inst ? m.inst.port : 0)) : port;
+    if (effective > 0) {
+      if (seenPorts.has(effective)) throw new Error(`服务端口 ${effective} 重复；同 kind 多实例也必须使用不同端口`);
+      seenPorts.set(effective, i);
+    }
+    if (rel && !rel.multi) {
+      const engine = rel.engine || rel.id;
+      if (seenSingle.has(engine)) throw new Error(`实现 ${rel.id} 不支持多开，不能与其他同引擎实例并存`);
+      seenSingle.set(engine, i);
+      if (spec !== m.current && snap.instances.some(x => x.persona !== p.id &&
+          (x.engine || x.id) === engine))
+        throw new Error(`实现 ${rel.id} 不支持多开，其他 persona 已有同引擎实例`);
+    }
+    active.push({spec, port});
+  }
+  return active;
+}
+async function slotSavePersona(name) {
+  const snap = S.slots[name], p = snap.personas.find(x => x.ns === S.slotProfile[name]);
+  if (!p) return;
+  const cfg = snap.cfg, ns = p.ns, models = slotServiceModel(p);
+  const desired = models.map((m, i) => ({spec: $(`#svc-spec-${i}`).value,
+    port: $(`#svc-port-${i}`).value}));
+  try {
+    slotValidateServices(snap, p, models, desired);
+    if (p.custom && !$("#profile-id").value.trim()) throw new Error("custom persona ID 不能为空");
+    if (p.custom && !$("#profile-brand").value.trim()) throw new Error("custom 基础品牌不能为空");
+  } catch (e) { return toast("warn", "配置方案校验未通过", e.message); }
+  const ops = [], add = (key, value) => {
+    value = String(value);
+    if (String(cfg[key] ?? "") !== value) ops.push({cmd: "set", key, value});
+  };
+  if (p.custom) {
+    add(`${ns}.id`, $("#profile-id").value.trim());
+    add(`${ns}.brand`, $("#profile-brand").value.trim());
+    add(`${ns}.enable`, $("#profile-enable").value);
+  }
+  add(`${ns}.host`, $("#profile-host").value.trim());
+  add(`${ns}.wire`, $("#profile-wire").value.trim());
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i], d = desired[i], spec = d.spec, port = d.port.trim();
+    if (m.extra) {
+      add(`${ns}.s${m.index}`, spec);
+      add(`${ns}.s${m.index}.port`, port || "0");
+      continue;
+    }
+    if (spec === "__off__") {
+      if (m.current !== "__off__") {
+        if (m.current) add(`${ns}.${m.kind}`, "");
+        const keys = Object.keys(cfg).filter(k => k.startsWith(`${ns}.on.`) &&
+          slotImplKind(k.slice(`${ns}.on.`.length)) === m.kind);
+        for (const k of keys) add(k, "false");
+        if (!m.current && !keys.length)
+          return toast("danger", "无法禁用旧服务", `${p.id}/${m.kind} 没有可用 ns.on.impl 开关，请到高级原始配置处理`);
+      }
+      continue;
+    }
+    if (spec !== m.current) add(`${ns}.${m.kind}`, spec);
+    let portKey = `${ns}.${m.kind}.port`;
+    if (!p.custom && !spec && m.native && m.inst) {
+      const legacy = `${ns}.port.${m.inst.engine || m.inst.id}`;
+      if (!(legacy in cfg) && port !== m.port)
+        return toast("warn", "无法编辑旧式端口", `${legacy} 不在当前 schema，请到高级原始配置处理`);
+      portKey = legacy;
+    }
+    if (port) add(portKey, port);
+  }
+  await slotRunOps(name, `${p.id} 配置方案`, ops);
+}
+
+async function slotRunOps(name, title, ops) {
+  if (!ops.length) return toast("info", "没有需要保存的修改", title);
+  const failures = [];
+  let succeeded = 0;
+  for (const op of ops) {
+    try {
+      await api(`${slotURL(name)}/cmd`, {method: "POST", body: JSON.stringify(op)});
+      succeeded++;
+      const snap = S.slots[name];
+      if (snap && op.cmd === "set") snap.cfg[op.key] = op.value;
+    } catch (e) {
+      failures.push(`${op.cmd} ${op.key || ""}: ${e.message}`);
+    }
+  }
+  const detail = failures.length ? failures.join("；") : `${succeeded} 个操作成功，重启后生效`;
+  if (failures.length)
+    toast(succeeded ? "warn" : "danger", succeeded ? "部分保存失败（非事务）" : "保存失败（非事务）",
+      `${title}：成功 ${succeeded}/${ops.length}。${detail}`, {ms: 12000});
+  else toast("ok", "已逐项保存", `${title}：${detail}`);
+  if (S.view.kind === "device" && S.view.name === name && S.view.tab === "slots")
+    await renderDevSlots();
+}
+
 /* ---- tab: config ---- */
 async function renderDevConfig() {
   const body = $("#dev-body"); if (!body) return;
@@ -1243,6 +1742,7 @@ function paintConfig() {
   const keys = Object.keys(cfg).sort();
   const hasWarnDirty = Object.keys(dirty).some(k => keyInfo(k).warn);
   body.innerHTML = `
+    <div class="section-note panel" style="margin-bottom:12px">高级原始配置：直接编辑设备 flat key；常规槽位、身份和服务请在「槽位」页操作。</div>
     <div id="cfg-warn" class="warnbar" style="display:${hasWarnDirty ? "flex" : "none"}">
       ⚠️ <div>待保存的修改包含<b>网络 / 管理平面</b>参数，保存错误配置可能导致
       <b>设备失联</b>。部分参数标注 <span class="tag rb">reboot</span>，需重启后才生效。</div>

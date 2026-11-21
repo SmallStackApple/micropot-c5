@@ -83,6 +83,16 @@ static const mp_httpd_behavior_t s_httpd = {
     .n_routes = sizeof(s_httpd_routes) / sizeof(s_httpd_routes[0]),
 };
 
+/* Additional release profiles share the protocol engine and reference routes.
+ * They model the exposed HTTP identity, not Apache internals or vulnerabilities. */
+static const mp_httpd_behavior_t s_httpd_2449 = {
+    .server_hdr = "Apache/2.4.49",
+    .server_name = "linux",
+    .realm = NULL,
+    .routes = s_httpd_routes,
+    .n_routes = sizeof(s_httpd_routes) / sizeof(s_httpd_routes[0]),
+};
+
 /* Legacy lwIP http behaviour (only used if the persona ever runs on the
  * lwIP transport). */
 static const mp_http_behavior_t s_http = {
@@ -147,6 +157,18 @@ static mp_sshd_behavior_t s_sshd = {
     .shell_ctx = &mp_linux419_shell_cfg,
 };
 
+/* OpenSSH 8.4p1 release profile. The wolfSSH protocol engine and the
+ * explicitly configured algorithm list remain shared with 7.9p1. */
+static mp_sshd_behavior_t s_sshd_84 = {
+    .banner = "SSH-2.0-OpenSSH_8.4p1",
+    .creds = s_creds,
+    .n_creds = sizeof(s_creds) / sizeof(s_creds[0]),
+    .key_rsa = ssh_host_rsa_key_start,
+    .key_ecdsa = ssh_host_ecdsa_key_start,
+    .shell = mp_linuxsh_shell,
+    .shell_ctx = &mp_linux419_shell_cfg,
+};
+
 /* vsftpd 3.0.3 over the same fake filesystem (read-only). */
 static mp_ftpd_behavior_t s_ftpd = {
     .version = "3.0.3",
@@ -165,10 +187,12 @@ static mp_ftpd_behavior_t s_ftpd = {
 static const mp_brand_behavior_entry_t s_behaviors[] = {
     { "telnet",   &s_telnet   },
     { "http",     &s_http     },
-    { "httpd",    &s_httpd    },
-    { "ssh",      &s_ssh      },
-    { "sshd",     &s_sshd     },
-    { "ftpd",     &s_ftpd     },
+    { "httpd",       &s_httpd    },
+    { "httpd@2.4.49", &s_httpd_2449 },
+    { "ssh",         &s_ssh      },
+    { "sshd",        &s_sshd     },
+    { "sshd@8.4p1",  &s_sshd_84  },
+    { "ftpd",        &s_ftpd     },
     { NULL, NULL },
 };
 
@@ -179,6 +203,8 @@ static esp_err_t linux419_init(const mp_brand_t *self)
         (uint32_t)(ssh_host_rsa_key_end - ssh_host_rsa_key_start);
     s_sshd.key_ecdsa_len =
         (uint32_t)(ssh_host_ecdsa_key_end - ssh_host_ecdsa_key_start);
+    s_sshd_84.key_rsa_len = s_sshd.key_rsa_len;
+    s_sshd_84.key_ecdsa_len = s_sshd.key_ecdsa_len;
     s_ftpd.fs_n = mp_linux419_fs_n;
     /* runtime credential overrides (management plane); empty = defaults */
     mp_cfg_register(s_cred_keys, sizeof(s_cred_keys) / sizeof(s_cred_keys[0]));

@@ -13,6 +13,7 @@
  *    piped through an mp_conn shim over wolfSSH_read/write
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -64,7 +65,11 @@ static const char s_mac_list[] =
 static const char s_key_list[] =
     "ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa";
 
-static WOLFSSH_CTX *s_ctx;
+typedef struct {
+    WOLFSSH_CTX *ctx;
+    char proto_id[MP_CFG_STR_MAX + 3];
+} sshd_instance_t;
+
 static SemaphoreHandle_t s_kex_mutex;
 
 /* OpenSSH MaxStartups-style early drop, but for a real reason here:
@@ -252,8 +257,9 @@ static void sshd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
 {
     mp_service_t *svc = (mp_service_t *)arg;
     const mp_sshd_behavior_t *b =
-        svc->brand ? mp_brand_behavior(svc->brand, "sshd") : NULL;
-    if (!b) {
+        mp_service_behavior(svc);
+    sshd_instance_t *instance = (sshd_instance_t *)svc->ctx;
+    if (!b || !instance || !instance->ctx) {
         return;
     }
 
@@ -276,7 +282,7 @@ static void sshd_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
         .ssh = NULL,
     };
 
-    c.ssh = wolfSSH_new(s_ctx);
+    c.ssh = wolfSSH_new(instance->ctx);
     if (!c.ssh) {
         ESP_LOGE(TAG, "wolfSSH_new failed");
         goto done;
@@ -356,55 +362,61 @@ static esp_err_t sshd_start(mp_service_t *svc)
     }
 
     const mp_sshd_behavior_t *b =
-        svc->brand ? mp_brand_behavior(svc->brand, "sshd") : NULL;
+        mp_service_behavior(svc);
     if (!b || !b->banner) {
         ESP_LOGE(TAG, "brand '%s' has no sshd behaviour",
                  svc->brand ? svc->brand->meta->id : "(null)");
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    if (!s_ctx) {
-        if (wolfSSH_Init() != WS_SUCCESS) {
-            ESP_LOGE(TAG, "wolfSSH_Init failed");
-            return ESP_FAIL;
+    sshd_instance_t *instance = (sshd_instance_t *)svc->ctx;
+    if (!instance) {
+        instance = calloc(1, sizeof(*instance));
+        if (!instance) {
+            return ESP_ERR_NO_MEM;
         }
-        wolfSSH_Debugging_ON(); /* no-op unless built with WOLFSSH_DEBUG */
-        s_ctx = wolfSSH_CTX_new(WOLFSSH_ENDPOINT_SERVER, NULL);
-        if (!s_ctx) {
+        svc->ctx = instance;
+    }
+    if (!instance->ctx) {
+        static bool wolf_ready;
+        if (!wolf_ready) {
+            if (wolfSSH_Init() != WS_SUCCESS) {
+                ESP_LOGE(TAG, "wolfSSH_Init failed");
+                return ESP_FAIL;
+            }
+            wolfSSH_Debugging_ON(); /* no-op unless built with WOLFSSH_DEBUG */
+            wolf_ready = true;
+        }
+        instance->ctx = wolfSSH_CTX_new(WOLFSSH_ENDPOINT_SERVER, NULL);
+        if (!instance->ctx) {
             ESP_LOGE(TAG, "wolfSSH_CTX_new failed");
             return ESP_ERR_NO_MEM;
         }
-        /* wolfSSH's default per-channel input buffer is 128 KiB
-         * (DEFAULT_WINDOW_SZ) — that allocation fails next to KEX working
-         * memory on the C5 (observed: ChannelNew -> "resource shortage"
-         * right after a successful login). An interactive shell trickles
-         * bytes; 16 KiB window / 16 KiB max packet is generous, and scp
-         * uploads still work, just at a calmer throughput. */
-        wolfSSH_CTX_SetWindowPacketSize(s_ctx, 16384, 16384);
+        WOLFSSH_CTX *ctx = instance->ctx;
+        /* Keep each listener's protocol identity, host keys and wolfSSH
+         * context independent. Only KEX memory admission remains global. */
+        wolfSSH_CTX_SetWindowPacketSize(ctx, 16384, 16384);
 
         char banner[MP_CFG_STR_MAX + 1];
         const char *configured_banner = mp_persona_cfg_str(svc->persona,
                                                            "ssh.banner", b->banner,
                                                            banner, sizeof(banner));
-        char proto_id[MP_CFG_STR_MAX + 3];
-        snprintf(proto_id, sizeof(proto_id), "%s\r\n", configured_banner);
-        /* ctx keeps the pointer: stash it in static storage per banner */
-        static char s_proto_id[MP_CFG_STR_MAX + 3];
-        snprintf(s_proto_id, sizeof(s_proto_id), "%s", proto_id);
-        wolfSSH_CTX_SetSshProtoIdStr(s_ctx, s_proto_id);
+        snprintf(instance->proto_id, sizeof(instance->proto_id), "%s\r\n",
+                 configured_banner);
+        wolfSSH_CTX_SetSshProtoIdStr(ctx, instance->proto_id);
 
-        wolfSSH_CTX_SetAlgoListKex(s_ctx, s_kex_list);
-        wolfSSH_CTX_SetAlgoListCipher(s_ctx, s_cipher_list);
-        wolfSSH_CTX_SetAlgoListMac(s_ctx, s_mac_list);
-        wolfSSH_CTX_SetAlgoListKey(s_ctx, s_key_list);
-        wolfSSH_CTX_SetAlgoListKeyAccepted(s_ctx, s_key_list);
+        wolfSSH_CTX_SetAlgoListKex(ctx, s_kex_list);
+        wolfSSH_CTX_SetAlgoListCipher(ctx, s_cipher_list);
+        wolfSSH_CTX_SetAlgoListMac(ctx, s_mac_list);
+        wolfSSH_CTX_SetAlgoListKey(ctx, s_key_list);
+        wolfSSH_CTX_SetAlgoListKeyAccepted(ctx, s_key_list);
 
-        wolfSSH_SetIORecv(s_ctx, io_recv);
-        wolfSSH_SetIOSend(s_ctx, io_send);
-        wolfSSH_SetUserAuth(s_ctx, user_auth);
+        wolfSSH_SetIORecv(ctx, io_recv);
+        wolfSSH_SetIOSend(ctx, io_send);
+        wolfSSH_SetUserAuth(ctx, user_auth);
 
         if (b->key_rsa) {
-            int ret = wolfSSH_CTX_UsePrivateKey_buffer(s_ctx, b->key_rsa,
+            int ret = wolfSSH_CTX_UsePrivateKey_buffer(ctx, b->key_rsa,
                                                        b->key_rsa_len,
                                                        WOLFSSH_FORMAT_ASN1);
             if (ret != WS_SUCCESS) {
@@ -412,7 +424,7 @@ static esp_err_t sshd_start(mp_service_t *svc)
             }
         }
         if (b->key_ecdsa) {
-            int ret = wolfSSH_CTX_UsePrivateKey_buffer(s_ctx, b->key_ecdsa,
+            int ret = wolfSSH_CTX_UsePrivateKey_buffer(ctx, b->key_ecdsa,
                                                        b->key_ecdsa_len,
                                                        WOLFSSH_FORMAT_ASN1);
             if (ret != WS_SUCCESS) {

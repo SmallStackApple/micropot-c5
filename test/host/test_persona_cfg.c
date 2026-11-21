@@ -303,6 +303,35 @@ static void test_registry_resolution(void)
     CHECK(b.port == 21);
 }
 
+static void test_service_instances_and_versions(void)
+{
+    const mp_persona_t* lab = mp_persona_find("lab-01");
+    mp_registry_binding_t b;
+    CHECK(!mp_registry_resolve_service_at(lab, 4, &b));
+    CHECK(set_text("u1.s1", "apache@2.4.49") == 0);
+    CHECK(set_text("u1.s1.port", "8082") == 0);
+    CHECK(mp_registry_resolve_service_at(lab, 4, &b));
+    CHECK_STR(b.kind, "http");
+    CHECK_STR(b.release->id, "apache");
+    CHECK_STR(b.release->version, "2.4.49");
+    CHECK(b.port == 8082 && b.instance == 4);
+
+    /* A second instance of the same protocol kind is independent. */
+    CHECK(set_text("u1.s2", "apache@2.4.38") == 0);
+    CHECK(set_text("u1.s2.port", "8083") == 0);
+    CHECK(mp_registry_resolve_service_at(lab, 5, &b));
+    CHECK_STR(b.kind, "http");
+    CHECK_STR(b.release->version, "2.4.38");
+    CHECK(b.port == 8083 && b.instance == 5);
+    CHECK(!mp_registry_resolve_service_at(lab, 8, &b));
+    CHECK(set_text("u1.s3", "apache@9.99") == -2);
+    CHECK(set_text("u1.ssh", "apache@2.4.38") == -2);
+    CHECK(set_text("u1.s3", "openssh") == 0);
+    CHECK(mp_registry_resolve_service_at(lab, 6, &b));
+    CHECK_STR(b.release->version, "7.9p1"); /* reference version */
+    CHECK(b.port == 22);                   /* global/release fallback */
+}
+
 static void test_custom_profile_and_providers(void)
 {
     const mp_persona_t* lab = mp_persona_find("lab-01");
@@ -374,6 +403,24 @@ int main(void)
         CHECK(mp_registry_register(&s_fake_ops[i],
                                    mp_bind_any(s_fake_ops[i].default_port)) == 0);
     }
+    const mp_service_release_t releases[] = {
+        {.id = "apache", .kind = "http", .version = "2.4.38",
+         .ops = &s_fake_ops[2], .brand = &s_brands[3], .default_port = 80,
+         .multi_instance = true},
+        {.id = "apache", .kind = "http", .version = "2.4.49",
+         .ops = &s_fake_ops[2], .brand = &s_brands[3],
+         .behavior = &behavior_blob, .default_port = 80,
+         .multi_instance = true},
+        {.id = "openssh", .kind = "ssh", .version = "7.9p1",
+         .ops = &s_fake_ops[4], .brand = &s_brands[3], .default_port = 22,
+         .multi_instance = true},
+    };
+    for (size_t i = 0; i < sizeof(releases) / sizeof(releases[0]); i++) {
+        CHECK(mp_registry_register_release(&releases[i]) == 0);
+    }
+    CHECK(!mp_registry_release_exists("apache@9.99", "http"));
+    CHECK(mp_registry_release_exists("apache", "http"));
+    CHECK(!mp_registry_release_exists("apache", "ssh"));
 
     ram_erase_all();
     mp_cfg_unset_all("test");
@@ -384,5 +431,6 @@ int main(void)
     test_fingerprint_profiles();
     test_custom_profile_and_providers();
     test_registry_resolution();
+    test_service_instances_and_versions();
     TEST_SUMMARY("test_persona_cfg");
 }

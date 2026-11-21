@@ -61,6 +61,60 @@ static void register_all(void)
     mp_wprof_register(&mp_wprof_linux419);
 }
 
+static void register_release(const char *id, const char *kind,
+                             const char *version, const mp_service_ops_t *ops,
+                             const mp_brand_t *brand, const void *behavior,
+                             uint16_t port, bool multi_instance)
+{
+    mp_service_release_t release = {
+        .id = id, .kind = kind, .version = version, .ops = ops,
+        .brand = brand, .behavior = behavior, .default_port = port,
+        .multi_instance = multi_instance,
+    };
+    ESP_ERROR_CHECK(mp_registry_register_release(&release));
+}
+
+static void register_service_releases(void)
+{
+    /* Identity-independent service catalog. Brand pointers own behaviour data
+     * only. Reference versions are registered first. Keep this out of
+     * app_main's stack: a descriptor table there overflows the main task. */
+    register_release("apache", "http", "2.4.38", mp_apache_get_ops(),
+                     &mp_brand_linux419, NULL, 80, true);
+    register_release("apache", "http", "2.4.49", mp_apache_get_ops(),
+                     &mp_brand_linux419,
+                     mp_brand_behavior(&mp_brand_linux419, "httpd@2.4.49"),
+                     80, true);
+    register_release("openssh", "ssh", "7.9p1", mp_ssh_server_get_ops(),
+                     &mp_brand_linux419, NULL, 22, true);
+    register_release("openssh", "ssh", "8.4p1", mp_ssh_server_get_ops(),
+                     &mp_brand_linux419,
+                     mp_brand_behavior(&mp_brand_linux419, "sshd@8.4p1"),
+                     22, true);
+    register_release("vsftpd", "ftp", "3.0.3", mp_ftpd_get_ops(),
+                     &mp_brand_linux419, NULL, 21, true);
+    register_release("linux-telnet", "telnet", "4.19", mp_telnet_get_ops(),
+                     &mp_brand_linux419, NULL, 23, true);
+    register_release("hikvision-telnet", "telnet", "1.19.4",
+                     mp_telnet_get_ops(), &mp_brand_hikvision, NULL, 23, true);
+    register_release("tplink-telnet", "telnet", "2.6.36",
+                     mp_telnet_get_ops(), &mp_brand_router, NULL, 23, true);
+    register_release("hp-jetdirect", "telnet", "010.010.010",
+                     mp_telnet_get_ops(), &mp_brand_printer, NULL, 23, true);
+    register_release("boa", "http", "0.94.14rc21", mp_http_ui_get_ops(),
+                     &mp_brand_hikvision, NULL, 80, false);
+    register_release("dropbear", "ssh", "2014.63", mp_ssh_banner_get_ops(),
+                     &mp_brand_hikvision, NULL, 22, true);
+    register_release("dropbear", "ssh", "2012.55", mp_ssh_banner_get_ops(),
+                     &mp_brand_router, NULL, 22, true);
+    register_release("openssh-banner", "ssh", "6.0p1",
+                     mp_ssh_banner_get_ops(), &mp_brand_printer, NULL, 22, true);
+    register_release("tplink-http", "http", "3.16.9", mp_http_ui_get_ops(),
+                     &mp_brand_router, NULL, 80, false);
+    register_release("hp-http", "http", "001.2408A", mp_http_ui_get_ops(),
+                     &mp_brand_printer, NULL, 80, false);
+}
+
 /* Emitted when the global session budget is exhausted; runs in accept-loop
  * context, so it only enqueues and returns. */
 static void on_session_overload(const char *service, uint16_t port)
@@ -352,6 +406,8 @@ void app_main(void)
     mp_registry_register(mp_ssh_banner_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", CONFIG_MICROPOT_SSH_PORT)));
     mp_registry_register(mp_ssh_server_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", CONFIG_MICROPOT_SSH_PORT)));
     mp_registry_register(mp_ftpd_get_ops(), mp_bind_any(mp_cfg_u32("port.ftp", CONFIG_MICROPOT_FTP_PORT)));
+
+    register_service_releases();
 
     char ip[16] = "0.0.0.0";
     char gw[16] = "0.0.0.0";

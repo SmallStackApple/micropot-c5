@@ -18,7 +18,9 @@
 static const char *TAG = "mp_registry";
 
 #define MP_MAX_REGISTERED 8
+#define MP_MAX_RELEASES   32
 #define MP_MAX_INSTANCES  24
+#define MP_EXTRA_SERVICES 4
 
 typedef struct {
     const mp_service_ops_t *ops;
@@ -27,6 +29,8 @@ typedef struct {
 
 static catalog_t     s_catalog[MP_MAX_REGISTERED];
 static size_t        s_n_catalog;
+static mp_service_release_t s_releases[MP_MAX_RELEASES];
+static size_t        s_n_releases;
 static mp_service_t  s_instances[MP_MAX_INSTANCES];
 static size_t        s_n_instances;
 static const mp_brand_t *s_inited_brands[MP_MAX_INSTANCES];
@@ -51,7 +55,7 @@ static const char *op_kind(const char *name)
     if (strcmp(name, "telnet") == 0) return "telnet";
     if (strcmp(name, "http") == 0 || strcmp(name, "httpd") == 0) return "http";
     if (strcmp(name, "ssh") == 0 || strcmp(name, "sshd") == 0) return "ssh";
-    if (strcmp(name, "ftpd") == 0) return "ftp";
+    if (strcmp(name, "ftp") == 0 || strcmp(name, "ftpd") == 0) return "ftp";
     return NULL;
 }
 
@@ -60,6 +64,80 @@ static const catalog_t *catalog_by_name(const char *name)
     for (size_t i = 0; i < s_n_catalog; i++) {
         if (strcmp(s_catalog[i].ops->name, name) == 0) {
             return &s_catalog[i];
+        }
+    }
+    return NULL;
+}
+
+esp_err_t mp_registry_register_release(const mp_service_release_t *release)
+{
+    if (!release || !release->id || !release->id[0] || !release->kind ||
+        !op_kind(release->kind) || !release->version || !release->version[0] ||
+        !release->ops || !release->brand || !release->default_port) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *actual_kind = op_kind(release->ops->name);
+    if (!actual_kind || strcmp(actual_kind, release->kind) != 0 ||
+        (!release->behavior &&
+         !mp_brand_behavior(release->brand, release->ops->name))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < s_n_releases; i++) {
+        if (strcmp(s_releases[i].id, release->id) == 0 &&
+            strcmp(s_releases[i].version, release->version) == 0) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    if (s_n_releases >= MP_MAX_RELEASES) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_releases[s_n_releases++] = *release;
+    return ESP_OK;
+}
+
+size_t mp_registry_release_count(void)
+{
+    return s_n_releases;
+}
+
+const mp_service_release_t *mp_registry_release_at(size_t index)
+{
+    return index < s_n_releases ? &s_releases[index] : NULL;
+}
+
+static const mp_service_release_t *release_by_spec(const char *spec,
+                                                   const char *expected_kind)
+{
+    if (!spec || !spec[0]) {
+        return NULL;
+    }
+    const char *at = strchr(spec, '@');
+    size_t id_len = at ? (size_t)(at - spec) : strlen(spec);
+    if (!id_len || (at && !at[1])) {
+        return NULL;
+    }
+    for (size_t i = 0; i < s_n_releases; i++) {
+        const mp_service_release_t *r = &s_releases[i];
+        if (strlen(r->id) == id_len && strncmp(r->id, spec, id_len) == 0 &&
+            (!at || strcmp(r->version, at + 1) == 0) &&
+            (!expected_kind || strcmp(r->kind, expected_kind) == 0)) {
+            return r; /* first registered release is the reference default */
+        }
+    }
+    return NULL;
+}
+
+bool mp_registry_release_exists(const char *spec, const char *expected_kind)
+{
+    return release_by_spec(spec, expected_kind) != NULL;
+}
+
+static const mp_service_release_t *legacy_release(const mp_service_ops_t *ops,
+                                                  const mp_brand_t *brand)
+{
+    for (size_t i = 0; i < s_n_releases; i++) {
+        if (s_releases[i].ops == ops && s_releases[i].brand == brand) {
+            return &s_releases[i];
         }
     }
     return NULL;
@@ -155,6 +233,21 @@ bool mp_registry_resolve_service(const mp_persona_t *persona, const char *kind,
     const mp_brand_t *provider = NULL;
 
     if (spec[0]) {
+        const mp_service_release_t *release = release_by_spec(spec, kind);
+        if (release) {
+            char port_key[24];
+            snprintf(port_key, sizeof(port_key), "port.%s", kind);
+            uint16_t fallback_port = (uint16_t)mp_cfg_u32(
+                port_key, release->default_port);
+            *out = (mp_registry_binding_t){
+                .kind = kind,
+                .ops = release->ops,
+                .brand = release->brand,
+                .release = release,
+                .port = mp_persona_kind_port(persona, kind, fallback_port),
+            };
+            return true;
+        }
         char brand_id[32];
         const char *slash = strchr(spec, '/');
         size_t n = slash ? (size_t)(slash - spec) : strlen(spec);
@@ -184,6 +277,7 @@ bool mp_registry_resolve_service(const mp_persona_t *persona, const char *kind,
             .kind = kind,
             .ops = cat->ops,
             .brand = provider,
+            .release = legacy_release(cat->ops, provider),
             .port = mp_persona_kind_port(persona, kind, fallback_port),
         };
         return true;
@@ -210,7 +304,53 @@ bool mp_registry_resolve_service(const mp_persona_t *persona, const char *kind,
         .kind = kind,
         .ops = cat->ops,
         .brand = provider,
+        .release = legacy_release(cat->ops, provider),
         .port = mp_persona_service_port(persona, cat->ops->name, cat->port),
+    };
+    return true;
+}
+
+bool mp_registry_resolve_service_at(const mp_persona_t *persona, size_t slot,
+                                    mp_registry_binding_t *out)
+{
+    if (!persona || !out || slot >= MP_REGISTRY_PERSONA_SLOTS) {
+        return false;
+    }
+    if (slot < MP_EXTRA_SERVICES) {
+        bool ok = mp_registry_resolve_service(persona, s_service_kinds[slot], out);
+        if (ok) {
+            out->instance = (uint8_t)slot;
+        }
+        return ok;
+    }
+
+    /* Extra instances use the identity-independent catalog syntax
+     * implementation[@version]. Empty means an unused slot. */
+    char field[24], spec[MP_CFG_STR_MAX + 1];
+    snprintf(field, sizeof(field), "s%u", (unsigned)(slot - 3));
+    if (!mp_persona_cfg_str(persona, field, "", spec, sizeof(spec))[0]) {
+        return false;
+    }
+    const mp_service_release_t *release = release_by_spec(spec, NULL);
+    if (!release) {
+        ESP_LOGE(TAG, "persona '%s': unknown service release '%s'",
+                 persona->id, spec);
+        return false;
+    }
+    snprintf(field, sizeof(field), "s%u.port", (unsigned)(slot - 3));
+    uint16_t port = (uint16_t)mp_persona_cfg_u32(persona, field, 0);
+    if (!port) {
+        char port_key[24];
+        snprintf(port_key, sizeof(port_key), "port.%s", release->kind);
+        port = (uint16_t)mp_cfg_u32(port_key, release->default_port);
+    }
+    *out = (mp_registry_binding_t){
+        .kind = release->kind,
+        .ops = release->ops,
+        .brand = release->brand,
+        .release = release,
+        .port = port,
+        .instance = (uint8_t)slot,
     };
     return true;
 }
@@ -287,6 +427,13 @@ static void start_instance(const mp_vdev_t *vdev, const mp_persona_t *persona,
                      s_instances[i].ops->name);
             return;
         }
+        if (binding->release && !binding->release->multi_instance &&
+            s_instances[i].started &&
+            s_instances[i].ops == binding->release->ops) {
+            ESP_LOGE(TAG, "service '%s' does not support multiple instances",
+                     binding->release->id);
+            return;
+        }
     }
 
     mp_service_t *svc = &s_instances[s_n_instances];
@@ -294,6 +441,17 @@ static void start_instance(const mp_vdev_t *vdev, const mp_persona_t *persona,
     svc->ops = binding->ops;
     svc->persona = persona;
     svc->brand = brand;
+    if (binding->release) {
+        svc->behavior = binding->release->behavior
+                            ? binding->release->behavior
+                            : mp_brand_behavior(brand, binding->ops->name);
+        svc->service_id = binding->release->id;
+        svc->version = binding->release->version;
+    } else {
+        svc->service_id = binding->ops->name;
+        svc->version = "legacy";
+    }
+    svc->instance = binding->instance;
     svc->bind.vaddr = vdev->vaddr;
     svc->bind.port = port;
     svc->bind.if_name = vdev->vaddr == 0 && s_primary_if[0] ? s_primary_if : NULL;
@@ -320,10 +478,9 @@ esp_err_t mp_registry_start_all(void)
         if (!persona) {
             continue;
         }
-        for (size_t i = 0; s_service_kinds[i]; i++) {
+        for (size_t i = 0; i < MP_REGISTRY_PERSONA_SLOTS; i++) {
             mp_registry_binding_t binding;
-            if (mp_registry_resolve_service(persona, s_service_kinds[i],
-                                            &binding)) {
+            if (mp_registry_resolve_service_at(persona, i, &binding)) {
                 start_instance(vdev, persona, &binding);
             }
         }

@@ -29,13 +29,28 @@ edits to shared core code. This document is the checklist.
 3. Interpret the brand data, drive the session over an `mp_conn_t`
    (`mp_conn_recv`/`mp_conn_send`), and emit events with
    `mp_evt_begin/str/int/bool/send`.
-4. Register in `main/micropot_main.c` with one
-   `mp_registry_register(mp_xxx_get_ops(), mp_bind_any(PORT))` line, and add
-   the name to the persona's service list.
+4. Register legacy compatibility in `main/micropot_main.c` with
+   `mp_registry_register(mp_xxx_get_ops(), mp_bind_any(PORT))`, then expose
+   identity-independent releases with `mp_registry_register_release()`.
 5. Text protocols should build on `mp_linekit`; UDP protocols on
    `mp_udp_listener` (pseudo-sessions included).
 
 No `mp_core`/`mp_brand.h` edits are required.
+
+## Add a service version
+
+Reuse a protocol engine when the release differs only in data-driven exposed
+behaviour. Add an immutable behaviour blob to the behaviour-data owner and a
+`mp_service_release_t` registration with the same stable `id` and a new
+`version`. Set `.behavior` when it is not the owner's default `ops->name`
+entry. Register the reference version first; an `implementation` spec without
+`@version` resolves to the first registered release.
+
+Set `multi_instance` only after auditing all module-global state. Listener
+configuration is boot-lifetime: there is no generic unlisten/drain path, so
+changes remain reboot-applied. A version profile must not claim upstream
+protocol or vulnerability fidelity that the shared engine does not implement;
+add engine-level behaviour and regression tests when those differences matter.
 
 ## Add a persona / virtual IP
 

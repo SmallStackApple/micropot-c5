@@ -1,9 +1,11 @@
 /* Persona-scoped configuration overlays and built-in service presets. */
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "mp_cfg.h"
 #include "mp_persona_cfg.h"
+#include "mp_registry.h"
 #include "mp_util.h"
 #include "mp_wprof.h"
 
@@ -43,6 +45,32 @@ static bool provider_impl_kind(const char* kind, const char* impl)
     return strcmp(impl, "ftpd") == 0;
 }
 
+static bool valid_service_spec(const mp_cfg_value_t* v)
+{
+    if (!v->u.str[0]) {
+        return true;
+    }
+    bool seen_at = false;
+    for (const char* p = v->u.str; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (*p == '@') {
+            if (seen_at || p == v->u.str || !p[1]) return false;
+            seen_at = true;
+        } else if (!(isalnum(c) || *p == '-' || *p == '_' || *p == '.' ||
+                     *p == '/')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool valid_extra_service(const mp_cfg_value_t* v)
+{
+    return valid_service_spec(v) &&
+           (!v->u.str[0] || !mp_registry_release_count() ||
+            mp_registry_release_exists(v->u.str, NULL));
+}
+
 static bool valid_provider_for_kind(const mp_cfg_value_t* v, const char* kind)
 {
     if (!v->u.str[0]) {
@@ -58,7 +86,12 @@ static bool valid_provider_for_kind(const mp_cfg_value_t* v, const char* kind)
     brand_id[n] = '\0';
     const mp_brand_t* brand = mp_brand_find(brand_id);
     if (!brand) {
-        return false;
+        /* New identity-independent form: implementation[@version]. The
+         * catalog is registered after the NVS schema, so detailed resolution
+         * intentionally happens in mp_registry at service-start time. */
+        return !slash && valid_service_spec(v) &&
+               (!mp_registry_release_count() ||
+                mp_registry_release_exists(v->u.str, kind));
     }
     if (!slash) {
         return provider_has_kind(brand, kind);
@@ -230,8 +263,9 @@ static esp_err_t register_persona(const mp_persona_t* p)
         return err;
     }
 
-    /* Independent, cross-brand service providers. The value is
-     * "brand[/behaviour]"; empty keeps the profile's native behaviour. */
+    /* Legacy brand[/behaviour] providers and identity-independent
+     * implementation[@version] releases share the four canonical slots.
+     * Empty keeps a built-in profile's native behaviour. */
     static bool (*const provider_validators[])(const mp_cfg_value_t*) = {
         valid_telnet_provider, valid_http_provider, valid_ssh_provider,
         valid_ftp_provider,
@@ -240,7 +274,7 @@ static esp_err_t register_persona(const mp_persona_t* p)
          i++) {
         const char* kind = s_service_kinds[i];
         if ((err = add_str(p, kind, "", false,
-                           "Cross-brand service provider (brand[/behaviour])",
+                           "Service brand[/behaviour] or implementation[@version]",
                            NULL, provider_validators[i], true)) != ESP_OK) {
             return err;
         }
@@ -248,6 +282,25 @@ static esp_err_t register_persona(const mp_persona_t* p)
         snprintf(field, sizeof(field), "%s.port", kind);
         if ((err = add_u32(p, field, kind_default_port(kind), 1, 65535,
                            "Cross-brand service listen port", "port")) != ESP_OK) {
+            return err;
+        }
+    }
+
+    /* Four bounded extra service slots per persona. Unlike the canonical
+     * keys above, these are not indexed by protocol kind, so two HTTP or SSH
+     * instances can coexist on different ports. */
+    for (size_t i = 1; i <= 4; i++) {
+        char field[24];
+        snprintf(field, sizeof(field), "s%u", (unsigned)i);
+        if ((err = add_str(p, field, "", false,
+                           "Extra service: implementation[@version]", NULL,
+                           valid_extra_service, true)) != ESP_OK) {
+            return err;
+        }
+        snprintf(field, sizeof(field), "s%u.port", (unsigned)i);
+        if ((err = add_u32(p, field, 0, 0, 65535,
+                           "Extra service port (0 = release default)",
+                           "port")) != ESP_OK) {
             return err;
         }
     }
