@@ -89,6 +89,7 @@ static void conn_task(void *arg)
  * @return false when the TCB was destroyed (overload / spawn failure). */
 bool s419_established(s419_tcb *tcb)
 {
+    s419_stats.accepts++;
     const s419_listener_t *lst = tcb->listener;
 
     if (!mp_xport_budget_take()) {

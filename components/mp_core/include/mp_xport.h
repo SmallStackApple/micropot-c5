@@ -98,6 +98,12 @@ bool     mp_xport_budget_take(void);
 void     mp_xport_budget_give(void);
 uint32_t mp_xport_active(void);
 
+/** Lifetime accepted/overload counters alongside the active budget count.
+ *  accepted increments after a backend successfully takes the budget.
+ *  Any pointer may be NULL. */
+void     mp_xport_stats(uint32_t *active, uint32_t *accepted,
+                        uint32_t *overloads);
+
 /** Called (in accept context, keep it short) whenever a connection is
  *  rejected because the global session budget is exhausted. */
 typedef void (*mp_overload_hook_t)(const char *service, uint16_t port);

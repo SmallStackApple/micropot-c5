@@ -71,13 +71,16 @@ void s419_tcp_new_syn(const s419_listener_t *lst,
                       uint16_t lport, uint16_t rport,
                       const uint8_t *th, size_t tcp_len)
 {
+    s419_stats.syn_rx++;
     if (s419_synrecv_count >= s419_synrecv_cap) {
+        s419_stats.syn_dropped++;
         s419_report_synflood();
         return; /* backlog full: drop, like Linux without syncookies */
     }
 
     s419_tcb *tcb = s419_tcb_alloc();
     if (!tcb) {
+        s419_stats.syn_dropped++;
         s419_report_synflood(); /* TCB table / memory full: drop the SYN */
         return;
     }

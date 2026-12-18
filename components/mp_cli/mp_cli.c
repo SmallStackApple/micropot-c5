@@ -631,7 +631,7 @@ esp_err_t mp_cli_start(void)
     }
     error = mp_console_io_start();
     if (error != ESP_OK) goto deinit;
-    if (xTaskCreate(console_task, "console", 4096, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(console_task, "console", 5120, NULL, 5, NULL) != pdPASS) {
         mp_console_io_stop();
         error = ESP_ERR_NO_MEM;
         goto deinit;

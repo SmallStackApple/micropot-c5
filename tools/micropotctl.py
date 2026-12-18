@@ -9,7 +9,8 @@ Sends HMAC-SHA256-signed control commands over UDP (default) or TCP:
 
 Commands: ping, status, list [PREFIX], get K, set K V, unset K,
           schema [PREFIX] [OFFSET], personas [OFFSET], services [OFFSET],
-          instances [OFFSET], preset ID NAME, reset, log.stats, log.test, reboot
+          instances [OFFSET], tasks [OFFSET], preset ID NAME, reset,
+          log.stats, log.test, reboot
 
 Custom personas use the normal set command, for example:
   set u1.enable true
@@ -32,7 +33,7 @@ def main() -> int:
     ap.add_argument("--tcp", action="store_true", help="use TCP (default UDP)")
     ap.add_argument("--timeout", type=float, default=5.0)
     ap.add_argument("--raw", action="store_true", help="print the raw reply")
-    ap.add_argument("cmd", help="ping|status|list|schema|personas|services|instances|get|set|unset|preset|reset|log.stats|log.test|reboot")
+    ap.add_argument("cmd", help="ping|status|tasks|list|schema|personas|services|instances|get|set|unset|preset|reset|log.stats|log.test|reboot")
     ap.add_argument("key", nargs="?")
     ap.add_argument("value", nargs="?")
     args = ap.parse_args()

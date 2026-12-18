@@ -43,29 +43,32 @@ global.
 | LP SRAM | 24 B | 16 KB | — |
 | PSRAM | config table + s419 session rings | 8 MB | ~all |
 
-Current host ESP-IDF 6.1 build with custom persona/provider metadata and the
-PSRAM-backed configuration table (`build`, ESP32-C5, local sdkconfig):
+Current host ESP-IDF 6.1.1 build with custom persona/provider metadata,
+PSRAM-backed configuration, expanded performance events and FreeRTOS
+run-time statistics (`build`, ESP32-C5, local sdkconfig):
 
 | Measurement | Used | Remaining |
 |---|---:|---:|
-| HP SRAM | 167,813 B / 320,928 B | 153,115 B |
+| HP SRAM | 172,749 B / 320,928 B | 148,179 B |
 | LP SRAM | 24 B / 16,384 B | 16,360 B |
-| Flash sections reported by `idf.py size` | 1,407,922 B | — |
-| Application binary / 3 MiB partition | 0x176020 | 0x189fe0 (51%) |
+| Flash sections reported by `idf.py size` | 1,435,792 B | — |
+| Application binary / 3 MiB partition | 0x17d1f0 | 0x182e10 (50%) |
 
 ## Dynamic allocations
 
 | Consumer | Size | Where | Notes |
 |----------|------|-------|-------|
 | Runtime configuration slots | 640 × ~156 B ≈ 98 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
-| lwIP connection task stack | 4 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps` |
+| lwIP connection task stack | 5 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps`; includes the larger event-builder temporary |
 | s419 connection task stack | 16 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`; sized for wolfSSL RSA hardware-modexp call frames |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |
 | UDP listener task stack | 4 KB × listener | **PSRAM** | future UDP application services |
-| event queue | 24 × `sizeof(mp_evt_t)` ≈ 11 KB | **PSRAM** | `xQueueCreateWithCaps`, bounded drop-on-full |
+| event queue | 24 × `sizeof(mp_evt_t)` ≈ 33 KB | **PSRAM** | `xQueueCreateWithCaps`, bounded drop-on-full; 1280 B data payload keeps the full performance snapshot intact |
+| performance task stack | 5 KB | HP SRAM | periodic snapshot plus a nested alert event, CPU sampling and alert edges |
+| serial console task stack | 5 KB | HP SRAM | includes the larger event-builder temporary |
 | s419 RX/TX rings | 4 KB + 16 KB per TCB | **PSRAM** (fallback HP) | allocated at SYN, freed early — see below |
 | wolfSSH KEX + channel | several KiB per in-flight KEX | **PSRAM for ≥2 KB**, else HP | `XMALLOC_USER` override, see below |
-| logger task stack | 6 KB | HP SRAM | does NVS + sockets, deliberately internal |
+| logger task stack | 8 KB | HP SRAM | does NVS + sockets, deliberately internal; sized for the larger event and ring-replay line buffers |
 
 ## Runtime resource budgets
 
@@ -74,9 +77,9 @@ reported by `system.perf` and management `status`:
 
 | Pool | Holds | Cost model | Watch |
 |---|---|---|---|
-| s419 TCBs (PSRAM) | honeypot and management TCP connections | established TCB = `rx_cap + tx_cap` (default 20 KiB); TIME_WAIT releases its rings | `tcb_estab`, `syn_recv`, `time_wait`, `tcbs` |
-| wolfSSL/wolfSSH | SSH KEX working set and channel buffers | tens of KiB per in-flight KEX; gated by `ssh.preauth_max` | `wolf_cur`, `wolf_peak` |
-| Internal SRAM | lwIP, task stacks and small wolf allocations | mostly fixed footprint plus small per-session costs | `heap_free`, `heap_min`, `lwip_tcp_pcb`, `pbuf` |
+| s419 TCBs (PSRAM) | honeypot and management TCP connections | established TCB = `rx_cap + tx_cap` (default 20 KiB); TIME_WAIT releases its rings | `tcb_estab`, `tcb_syn_recv`, `tcb_time_wait`, `tcbs`, `tcb_cap`, `psram_free`, `psram_min` |
+| wolfSSL/wolfSSH | SSH KEX working set and channel buffers | tens of KiB per in-flight KEX; gated by `ssh.preauth_max` | `wolf_cur`, `wolf_peak`, `wolf_allocs` |
+| Internal SRAM | lwIP, task stacks and small wolf allocations | mostly fixed footprint plus small per-session costs | `heap_free`, `heap_min`, `heap_largest`, `lwip_tcp_pcb`, `lwip_pbuf` and their `*_max` watermarks |
 
 Worst-case s419 ring capacity is approximately `stack.tcbs ×
 (stack.rx_cap + stack.tx_cap)`. The defaults are 96 × 20 KiB, about 1.9 MiB

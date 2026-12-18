@@ -45,6 +45,26 @@ uint32_t mp_s419_tick_count(void);
  *  TIME_WAIT/FIN_WAIT_2 state is accumulating. */
 uint16_t mp_s419_tcb_count(void);
 
+/** Configured live-TCB ceiling (stack.tcbs), for capacity alerts. */
+uint16_t mp_s419_tcb_cap(void);
+
+/** Lifetime engine counters. Byte counts cover valid inbound TCP IPv4
+ *  packets and all successful engine output (TCP/UDP/ICMP). syn_dropped
+ *  counts listener SYNs refused by the half-open/TCB ceilings; tx_errors
+ *  counts output allocation/send failures. 64-bit reads are diagnostic
+ *  snapshots and may very rarely tear while the tcpip thread updates them. */
+typedef struct {
+    uint64_t rx_bytes;
+    uint64_t tx_bytes;
+    uint32_t syn_rx;
+    uint32_t syn_dropped;
+    uint32_t accepts;
+    uint32_t retransmits;
+    uint32_t rst_sent;
+    uint32_t tx_errors;
+} mp_s419_stats_t;
+void mp_s419_stats(mp_s419_stats_t *stats);
+
 /** Per-state TCB census, refreshed every 10 ms tick (tcpip thread): cheap
  *  to call from any task, up to 10 ms stale. Any pointer may be NULL. */
 void mp_s419_state_counts(uint16_t *established, uint16_t *syn_recv,

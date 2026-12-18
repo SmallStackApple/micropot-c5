@@ -69,6 +69,7 @@ void s419_tcp_send_synack(s419_tcb *tcb)
  *  (overload drop): RST|ACK with the current sequence numbers. */
 void s419_tcp_active_reset(s419_tcb *tcb)
 {
+    s419_stats.rst_sent++;
     s419_tcp_send_raw(tcb, tcb->snd_nxt, tcb->rcv_nxt, S419_RST | S419_ACK,
                       0, NULL, 0);
 }
@@ -82,6 +83,7 @@ void s419_tcp_closed_reset(const mp_s419_params_t *par,
                            uint16_t lport, uint16_t rport,
                            const uint8_t *th, size_t tcp_len)
 {
+    s419_stats.rst_sent++;
     uint32_t seq = s419_rd32(th + 4);
     uint32_t ack = s419_rd32(th + 8);
     uint8_t flags = th[13];

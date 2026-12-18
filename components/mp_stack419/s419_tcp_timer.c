@@ -20,6 +20,7 @@ static uint32_t s_idle_s;
 
 static void retransmit(s419_tcb *tcb)
 {
+    s419_stats.retransmits++;
     int64_t now = s419_now_ms();
 
     if (tcb->state == S419_S_SYN_RECV) {

@@ -19,10 +19,8 @@
 #include "freertos/task.h"
 
 #include "esp_app_desc.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
-#include "esp_timer.h"
 #include "lwip/ip4_addr.h"
 
 #include "wolfssl/wolfcrypt/hmac.h"
@@ -31,12 +29,12 @@
 #include "mp_ctl.h"
 #include "mp_linekit.h"
 #include "mp_log.h"
+#include "mp_perf.h"
 #include "mp_persona_cfg.h"
 #include "mp_registry.h"
 #include "mp_stack419.h"
 #include "mp_util.h"
 #include "mp_vdev.h"
-#include "mp_wolfmem.h"
 #include "mp_xport.h"
 
 #include "lwip/def.h"
@@ -44,7 +42,7 @@
 static const char *TAG = "mp_ctl";
 
 #define CTL_LINE_MAX   384
-#define CTL_REPLY_MAX  1200
+#define CTL_REPLY_MAX  1536
 #define CTL_UDP_QUEUE  4
 #define CTL_UDP_MAX    640
 /* 10 KiB: cred.* on_change runs sha512crypt (2 x 5000 rounds) synchronously
@@ -172,45 +170,116 @@ static void jw_str(jw_t *w, const char *s)
     jw_raw(w, "\"");
 }
 
+static void jw_int_field(jw_t *w, const char *key, long long value)
+{
+    char tmp[96];
+    snprintf(tmp, sizeof(tmp), ",\"%s\":%lld", key, value);
+    jw_raw(w, tmp);
+}
+
+static void jw_str_field(jw_t *w, const char *key, const char *value)
+{
+    jw_raw(w, ",\"");
+    jw_raw(w, key);
+    jw_raw(w, "\":");
+    jw_str(w, value);
+}
+
 /* ------------------------------------------------------------ cmd handlers */
+
+static const char *reset_reason_name(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_POWERON:   return "power_on";
+    case ESP_RST_EXT:       return "external";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_INT_WDT:   return "interrupt_wdt";
+    case ESP_RST_TASK_WDT:  return "task_wdt";
+    case ESP_RST_WDT:       return "other_wdt";
+    case ESP_RST_DEEPSLEEP: return "deep_sleep";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "sdio";
+    case ESP_RST_USB:       return "usb";
+    case ESP_RST_JTAG:      return "jtag";
+    case ESP_RST_EFUSE:     return "efuse";
+    case ESP_RST_PWR_GLITCH: return "power_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default:                return "unknown";
+    }
+}
 
 static void cmd_status(jw_t *w)
 {
     const esp_app_desc_t *app = esp_app_get_description();
+    mp_perf_snapshot_t s;
+    mp_perf_snapshot(&s);
     jw_raw(w, "{\"uptime_s\":");
     char tmp[24];
-    snprintf(tmp, sizeof(tmp), "%lld", (long long)(esp_timer_get_time() / 1000000));
+    snprintf(tmp, sizeof(tmp), "%lld", (long long)s.uptime_s);
     jw_raw(w, tmp);
     jw_raw(w, ",\"heap_free\":");
-    snprintf(tmp, sizeof(tmp), "%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.heap_free);
     jw_raw(w, tmp);
     jw_raw(w, ",\"heap_min\":");
-    snprintf(tmp, sizeof(tmp), "%u", (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.heap_min);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"psram_free\":");
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.psram_free);
     jw_raw(w, tmp);
     jw_raw(w, ",\"sessions_active\":");
-    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)mp_xport_active());
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.sessions);
     jw_raw(w, tmp);
-    uint32_t wolf_cur = 0, wolf_peak = 0;
-    mp_wolfmem_stats(&wolf_cur, &wolf_peak, NULL);
     jw_raw(w, ",\"wolf_cur\":");
-    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)wolf_cur);
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.wolf_cur);
     jw_raw(w, tmp);
     jw_raw(w, ",\"wolf_peak\":");
-    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)wolf_peak);
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.wolf_peak);
     jw_raw(w, tmp);
-    uint16_t c_est = 0, c_syn = 0, c_tw = 0;
-    mp_s419_state_counts(&c_est, &c_syn, &c_tw, NULL);
     jw_raw(w, ",\"tcb\":{");
     jw_raw(w, "\"estab\":");
-    snprintf(tmp, sizeof(tmp), "%hu", c_est);
+    snprintf(tmp, sizeof(tmp), "%hu", s.tcb_estab);
     jw_raw(w, tmp);
     jw_raw(w, ",\"syn_recv\":");
-    snprintf(tmp, sizeof(tmp), "%hu", c_syn);
+    snprintf(tmp, sizeof(tmp), "%hu", s.tcb_syn_recv);
     jw_raw(w, tmp);
     jw_raw(w, ",\"time_wait\":");
-    snprintf(tmp, sizeof(tmp), "%hu", c_tw);
+    snprintf(tmp, sizeof(tmp), "%hu", s.tcb_time_wait);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"total\":");
+    snprintf(tmp, sizeof(tmp), "%hu", s.tcb_total);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"cap\":");
+    snprintf(tmp, sizeof(tmp), "%hu", s.tcb_cap);
     jw_raw(w, tmp);
     jw_raw(w, "}");
+    jw_raw(w, ",\"rssi\":");
+    snprintf(tmp, sizeof(tmp), "%ld", (long)s.rssi);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"temp_c_x10\":");
+    snprintf(tmp, sizeof(tmp), "%ld", (long)s.temp_c_x10);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"log_dropped\":");
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.log_dropped);
+    jw_raw(w, tmp);
+    jw_raw(w, ",\"log_queued\":");
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)s.log_queued);
+    jw_raw(w, tmp);
+    jw_int_field(w, "heap_largest", s.heap_largest);
+    jw_int_field(w, "psram_min", s.psram_min);
+    jw_int_field(w, "sessions_accepted", s.sessions_accepted);
+    jw_int_field(w, "session_overloads", s.session_overloads);
+    jw_int_field(w, "wolf_allocs", s.wolf_allocs);
+    jw_int_field(w, "log_send_failed", s.log_send_failed);
+    jw_int_field(w, "log_reconnects", s.log_reconnects);
+    jw_int_field(w, "task_count", s.task_count);
+    jw_int_field(w, "cpu_pct_x10", s.cpu_pct_x10);
+    jw_int_field(w, "cpu_mhz", s.cpu_mhz);
+    jw_int_field(w, "syn_rx", s.syn_rx);
+    jw_int_field(w, "syn_dropped", s.syn_dropped);
+    jw_int_field(w, "retransmits", s.retransmits);
+    jw_str_field(w, "reset_reason",
+                 reset_reason_name((esp_reset_reason_t)s.reset_reason));
     jw_raw(w, ",\"boot\":");
     snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)mp_log_boot_count());
     jw_raw(w, tmp);
@@ -246,6 +315,60 @@ static void cmd_log_stats(jw_t *w)
     snprintf(tmp, sizeof(tmp),
              "{\"dropped\":%lu,\"queued\":%lu}",
              (unsigned long)dropped, (unsigned long)queued);
+    jw_raw(w, tmp);
+}
+
+static char task_state_char(eTaskState state)
+{
+    switch (state) {
+    case eReady:     return 'R';
+    case eRunning:   return 'X';
+    case eBlocked:   return 'B';
+    case eSuspended: return 'S';
+    case eDeleted:   return 'D';
+    default:         return '?';
+    }
+}
+
+/* On-demand task details: cumulative run-time counter and minimum free stack.
+ * Offset pagination bounds the reply just like schema/personas. */
+static void cmd_tasks(jw_t *w, size_t offset)
+{
+    TaskStatus_t tasks[48];
+    UBaseType_t count = uxTaskGetSystemState(tasks, 48, NULL);
+    jw_raw(w, "{\"v\":1,\"items\":[");
+    size_t next = 0;
+    bool first = true;
+    for (size_t i = offset; i < count; i++) {
+        size_t saved_len = w->len;
+        bool saved_ok = w->ok;
+        if (!first) {
+            jw_raw(w, ",");
+        }
+        jw_raw(w, "{\"name\":");
+        jw_str(w, tasks[i].pcTaskName);
+        char state[2] = { task_state_char(tasks[i].eCurrentState), '\0' };
+        jw_str_field(w, "state", state);
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), ",\"priority\":%u,\"stack_hwm\":%u",
+                 (unsigned)tasks[i].uxCurrentPriority,
+                 (unsigned)tasks[i].usStackHighWaterMark);
+        jw_raw(w, tmp);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+        jw_int_field(w, "runtime_us", tasks[i].ulRunTimeCounter);
+#endif
+        jw_raw(w, "}");
+        if (!w->ok || w->len + 32 >= w->cap) {
+            w->len = saved_len;
+            w->ok = saved_ok;
+            w->buf[w->len] = '\0';
+            next = i;
+            break;
+        }
+        first = false;
+    }
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "],\"next\":%u}", (unsigned)next);
     jw_raw(w, tmp);
 }
 
@@ -598,9 +721,31 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
     } else if (strcmp(cmd, "status") == 0) {
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
         cmd_status(&rw);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
     } else if (strcmp(cmd, "log.stats") == 0) {
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
         cmd_log_stats(&rw);
+    } else if (strcmp(cmd, "tasks") == 0) {
+        size_t offset = 0;
+        const char *offset_text = v[0] ? v : k;
+        if (offset_text[0]) {
+            char *end = NULL;
+            unsigned long parsed = strtoul(offset_text, &end, 10);
+            if (!end || *end || parsed >= 4096) {
+                err = "invalid offset";
+                goto reply;
+            }
+            offset = (size_t)parsed;
+        }
+        jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
+        cmd_tasks(&rw, offset);
+        if (!rw.ok) {
+            err = "reply too large";
+            goto reply;
+        }
     } else if (strcmp(cmd, "log.test") == 0) {
         mp_evt_t e;
         mp_evt_begin(&e, NULL, "system", "log.test");

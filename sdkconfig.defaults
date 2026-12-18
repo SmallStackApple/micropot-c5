@@ -13,6 +13,10 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # Allow PSRAM task stacks (xTaskCreateWithCaps). The connection/accept tasks
 # never touch flash, so a PSRAM stack is safe; see docs/MEMORY.md.
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# Whole-system CPU% in system.perf and per-task runtime/stack watermarks in
+# `mp_ctl tasks`. ESP-IDF's esp_timer timebase avoids a separate timer ISR.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
 # malloc() policy: requests <= 16 KiB prefer internal HP SRAM, larger ones
 # (wolfSSH KEX bignums, 16 KiB channel windows) spill to PSRAM. The internal
 # reserve keeps the WiFi/lwIP stacks from being starved by PSRAM-capable

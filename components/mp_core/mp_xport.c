@@ -13,6 +13,8 @@ static const mp_xport_backend_t *s_backend = &mp_xport_lwip;
 
 static portMUX_TYPE       s_budget_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t           s_active;
+static uint32_t           s_accepted;
+static uint32_t           s_overloads;
 static mp_overload_hook_t s_overload_hook;
 
 void mp_xport_use(const mp_xport_backend_t *backend)
@@ -43,6 +45,7 @@ bool mp_xport_budget_take(void)
     ok = s_active < CONFIG_MICROPOT_MAX_SESSIONS;
     if (ok) {
         s_active++;
+        s_accepted++;
     }
     portEXIT_CRITICAL(&s_budget_lock);
     return ok;
@@ -62,6 +65,22 @@ uint32_t mp_xport_active(void)
     return s_active;
 }
 
+void mp_xport_stats(uint32_t *active, uint32_t *accepted,
+                    uint32_t *overloads)
+{
+    portENTER_CRITICAL(&s_budget_lock);
+    if (active) {
+        *active = s_active;
+    }
+    if (accepted) {
+        *accepted = s_accepted;
+    }
+    if (overloads) {
+        *overloads = s_overloads;
+    }
+    portEXIT_CRITICAL(&s_budget_lock);
+}
+
 void mp_xport_set_overload_hook(mp_overload_hook_t hook)
 {
     s_overload_hook = hook;
@@ -69,6 +88,9 @@ void mp_xport_set_overload_hook(mp_overload_hook_t hook)
 
 void mp_xport_report_overload(const char *service, uint16_t port)
 {
+    portENTER_CRITICAL(&s_budget_lock);
+    s_overloads++;
+    portEXIT_CRITICAL(&s_budget_lock);
     if (s_overload_hook) {
         s_overload_hook(service, port);
     }

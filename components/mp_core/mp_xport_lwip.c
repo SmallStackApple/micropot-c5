@@ -24,7 +24,9 @@
 static const char *TAG = "mp_xport_lwip";
 
 #define MP_LISTEN_BACKLOG  4
-#define MP_CONN_TASK_STACK 4096
+/* Event builders carry the full performance-capable mp_evt_t; keep the old
+ * 4 KiB budget plus 1 KiB for the larger temporary object. */
+#define MP_CONN_TASK_STACK 5120
 #define MP_CONN_TASK_PRIO  5
 
 /* Connection and accept tasks run entirely on sockets/lwIP and never touch

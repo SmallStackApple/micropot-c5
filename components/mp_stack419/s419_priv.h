@@ -8,6 +8,7 @@
 #include "freertos/portmacro.h"
 #include "freertos/semphr.h"
 
+#include "mp_stack419.h"
 #include "mp_s419_params.h"
 #include "mp_xport.h"
 #include "s419_isn.h"
@@ -47,6 +48,9 @@ extern uint16_t s419_max_tcbs;
 extern uint16_t s419_synrecv_cap;
 extern uint32_t s419_rx_cap;
 extern uint32_t s419_tx_cap;
+
+/* tcpip-thread lifetime counters; public snapshots via mp_s419_stats(). */
+extern mp_s419_stats_t s419_stats;
 
 typedef enum {
     S419_S_CLOSED = 0,

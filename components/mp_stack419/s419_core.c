@@ -63,6 +63,8 @@ static int64_t         s_last_tx_warn_ms; /* raw_sendto warning throttle */
 static int64_t         s_last_rx_ms = -1; /* any inbound IPv4, diagnostics */
 static volatile uint32_t s_tick_count;    /* tcpip-thread heartbeat */
 
+mp_s419_stats_t s419_stats;
+
 /* stack.* config values, snapshotted at engine init (reboot keys). */
 uint16_t s419_max_tcbs    = S419_MAX_TCBS;
 uint16_t s419_synrecv_cap = S419_SYNRECV_CAP;
@@ -148,6 +150,18 @@ uint16_t mp_s419_tcb_count(void)
     return s_tcb_count;
 }
 
+uint16_t mp_s419_tcb_cap(void)
+{
+    return s419_max_tcbs;
+}
+
+void mp_s419_stats(mp_s419_stats_t *stats)
+{
+    if (stats) {
+        *stats = s419_stats;
+    }
+}
+
 /* raw-PCB callback contract: returning 1 (RAW_INPUT_EATEN) transfers pbuf
  * ownership to the callback — ip4_input() will NOT free it. We never keep
  * input pbufs, so free on the spot. (Forgetting this leaked every
@@ -217,6 +231,7 @@ void s419_output(const uint8_t *pkt, size_t len, uint32_t dst_nbo)
      * PBUF_LINK_ENCAPSULATION_HLEN, which is 0 in ESP-IDF. */
     struct pbuf *p = pbuf_alloc(PBUF_LINK, (u16_t)len, PBUF_RAM);
     if (!p) {
+        s419_stats.tx_errors++;
         /* Memory-pressure symptom; rate-limited like the raw_sendto failure
          * below so it cannot flood the tcpip thread's UART under load. */
         int64_t now = s419_now_ms();
@@ -241,7 +256,10 @@ void s419_output(const uint8_t *pkt, size_t len, uint32_t dst_nbo)
     struct netif *netif = owner ? esp_netif_get_netif_impl(owner) : NULL;
     err_t err = netif ? raw_sendto_if_src(s_pcb_tx, p, dstp, netif, &src)
                       : ERR_RTE; /* HDRINCL: sent verbatim via its owner */
-    if (err != ERR_OK) {
+    if (err == ERR_OK) {
+        s419_stats.tx_bytes += len;
+    } else {
+        s419_stats.tx_errors++;
         /* Under a flood this fires on every packet (ERR_MEM when the lwIP
          * pools are drained); logging each one over UART makes the overload
          * worse, so keep it visible but rate-limited. */
@@ -546,6 +564,7 @@ static u8_t on_tcp(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     if (ip_len > p->tot_len || ihl + S419_TCP_HLEN > ip_len) {
         return eat(p); /* truncated garbage for us: drop silently */
     }
+    s419_stats.rx_bytes += ip_len;
     const uint8_t *th = ip + ihl;
     size_t tcp_len = ip_len - ihl;
     uint16_t rport = s419_rd16(th + 0);

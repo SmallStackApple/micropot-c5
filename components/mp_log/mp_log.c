@@ -30,9 +30,9 @@
 static const char *TAG = "mp_log";
 
 #define MP_LOG_QUEUE_LEN     24
-#define MP_LOG_LINE_MAX      1024
+#define MP_LOG_LINE_MAX      1792
 #define MP_LOG_PERSONA_MAX   32
-#define MP_LOG_TASK_STACK    6144
+#define MP_LOG_TASK_STACK    8192
 #define MP_LOG_TASK_PRIO     5
 #define MP_LOG_CONNECT_TIMEOUT_MS 3000
 #define MP_LOG_SEND_TIMEOUT_MS    3000
@@ -48,6 +48,9 @@ static char          s_persona[MP_LOG_PERSONA_MAX] = "unknown";
 
 static portMUX_TYPE  s_drop_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t      s_dropped;
+/* Logger-task transport history; readers get diagnostic, lock-free snapshots. */
+static uint32_t      s_send_failed;
+static uint32_t      s_reconnects;
 
 /* Config keys owned by this component; defaults come from Kconfig. */
 #if CONFIG_MICROPOT_LOG_PROTO_TCP
@@ -76,7 +79,7 @@ static const mp_cfg_key_t s_cfg_keys[] = {
       .dflt = { .u.b = MP_CFG_DEFAULT_CONSOLE }, .group = "logging",
       .description = "Echo events to serial (blocks under load)", .dangerous = true },
     /* event queue depth; past it producers drop (counted in logdrop).
-     * ~460 B PSRAM per slot. */
+     * ~1.4 KiB PSRAM per slot (full performance snapshots fit one event). */
     { .key = "log.queue", .type = MP_CFG_T_U32,
       .dflt = { .u.u32 = MP_LOG_QUEUE_LEN }, .u32_min = 8, .u32_max = 128,
       .needs_reboot = true, .group = "logging",
@@ -166,18 +169,24 @@ static esp_err_t transport_open(void)
     return ESP_OK;
 }
 
+static bool transport_send_failed(void)
+{
+    s_send_failed++;
+    return false;
+}
+
 static bool transport_send(const char *buf, size_t len)
 {
     if (s_sock < 0) {
         transport_open();
         if (s_sock < 0) {
-            return false;
+            return transport_send_failed();
         }
     }
     if (!s_use_tcp) {
         if (send(s_sock, buf, len, 0) < 0) {
             ESP_LOGD(TAG, "UDP send failed errno=%d", errno);
-            return false;
+            return transport_send_failed();
         }
         return true;
     }
@@ -186,20 +195,21 @@ static bool transport_send(const char *buf, size_t len)
          * state (POSIX); lwIP refuses any further connect() on it. Rebuild
          * the socket for every reconnect attempt or the retry loop never
          * recovers once the collector comes back. */
+        s_reconnects++;
         transport_close();
         s_sock = socket(AF_INET, SOCK_STREAM, 0);
         if (s_sock < 0) {
-            return false;
+            return transport_send_failed();
         }
         if (!tcp_connect(s_sock, &s_dest)) {
-            return false;
+            return transport_send_failed();
         }
         s_tcp_connected = true;
     }
     if (send(s_sock, buf, len, 0) < 0) {
         ESP_LOGW(TAG, "TCP send failed errno=%d, reconnecting", errno);
         transport_close();
-        return false;
+        return transport_send_failed();
     }
     return true;
 }
@@ -506,6 +516,16 @@ void mp_log_stats(uint32_t *dropped, uint32_t *queued)
     }
     if (queued) {
         *queued = s_queue ? uxQueueMessagesWaiting(s_queue) : 0;
+    }
+}
+
+void mp_log_net_stats(uint32_t *send_failed, uint32_t *reconnects)
+{
+    if (send_failed) {
+        *send_failed = s_send_failed;
+    }
+    if (reconnects) {
+        *reconnects = s_reconnects;
     }
 }
 

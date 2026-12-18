@@ -23,7 +23,8 @@ extern "C" {
  * below are thin wrappers kept for the phase-1 services.
  * ---------------------------------------------------------------------- */
 
-#define MP_EVT_DATA_MAX 384
+/* Large enough for the full system.perf snapshot without truncating fields. */
+#define MP_EVT_DATA_MAX 1280
 
 typedef struct {
     /* envelope fields (filled by mp_evt_begin / logger task) */
@@ -63,6 +64,9 @@ void mp_log_set_persona(const char *persona_id);
 
 /** Dropped (queue overflow) and currently-queued event counts. */
 void     mp_log_stats(uint32_t *dropped, uint32_t *queued);
+/** Lifetime collector send failures and TCP reconnect attempts.
+ *  Any pointer may be NULL. */
+void     mp_log_net_stats(uint32_t *send_failed, uint32_t *reconnects);
 /** NVS boot counter value for this boot. */
 uint32_t mp_log_boot_count(void);
 
