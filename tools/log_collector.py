@@ -17,6 +17,7 @@ import json
 import os
 import signal
 import sys
+import threading
 from collections import Counter
 from datetime import datetime
 
@@ -52,11 +53,12 @@ def _supports_color() -> bool:
 
 class Collector:
     def __init__(self, out_dir: str, quiet: bool,
-                 color: bool | None = None) -> None:
+                 color: bool | None = None, on_event=None) -> None:
         os.makedirs(out_dir, exist_ok=True)
         self.out_dir = out_dir
         self.quiet = quiet
         self.use_color = _supports_color() if color is None else color
+        self.on_event = on_event
         self._day = datetime.now().strftime("%Y%m%d")
         self.path = os.path.join(out_dir, f"micropot-{self._day}.jsonl")
         self.fp = open(self.path, "a", encoding="utf-8")
@@ -89,7 +91,7 @@ class Collector:
         return (f"{src:>21} -> {dst:<21} sid={sid:<5} {color}{label:<20}{reset} "
                 f"{' '.join(parts)}")
 
-    def handle_line(self, raw: bytes, transport: str) -> None:
+    def handle_line(self, raw: bytes, transport: str, peer=None) -> None:
         text = raw.decode("utf-8", errors="replace").strip()
         if not text:
             return
@@ -105,6 +107,8 @@ class Collector:
         self.total += 1
         self.by_kind[evt.get("evt", "?")] += 1
         self.by_src[evt.get("sip", "?")] += 1
+        if self.on_event:
+            self.on_event(text, evt, transport, peer)
         if not self.quiet:
             ts = datetime.now().strftime("%H:%M:%S")
             print(f"[{ts}] {transport} {self._format(evt)}")
@@ -128,46 +132,78 @@ class UdpProtocol(asyncio.DatagramProtocol):
         self.collector = collector
 
     def datagram_received(self, data: bytes, addr) -> None:
-        self.collector.handle_line(data, "udp")
+        self.collector.handle_line(data, "udp", addr)
+
+
+async def serve(collector: Collector, host: str, port: int, proto: str,
+                stop, ready: threading.Event | None = None) -> None:
+    """Run UDP/TCP listeners until *stop* is set.
+
+    Both the standalone CLI and the management web process use this function.
+    ``stop`` only needs an ``is_set()`` method, so the web UI can use a
+    threading.Event while the CLI uses an asyncio.Event.
+    """
+    loop = asyncio.get_running_loop()
+    servers = []
+    transports = []
+    tcp_server = None
+
+    try:
+        if proto in ("udp", "both"):
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: UdpProtocol(collector),
+                local_addr=(host, port),
+            )
+            transports.append(transport)
+            servers.append("udp")
+
+        if proto in ("tcp", "both"):
+            async def on_tcp(reader: asyncio.StreamReader,
+                             writer: asyncio.StreamWriter):
+                peer = writer.get_extra_info("peername")
+                try:
+                    while True:
+                        line = await reader.readline()
+                        if not line:
+                            break
+                        collector.handle_line(line, "tcp", peer)
+                finally:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except ConnectionError:
+                        pass
+
+            tcp_server = await asyncio.start_server(on_tcp, host, port)
+            servers.append("tcp")
+
+        print(f"listening on {host}:{port} ({'+'.join(servers)})")
+        print(f"appending to {collector.path}")
+        if ready:
+            ready.set()
+        while not stop.is_set():
+            await asyncio.sleep(0.2)
+    finally:
+        for transport in transports:
+            transport.close()
+        if tcp_server:
+            tcp_server.close()
+            await tcp_server.wait_closed()
 
 
 async def run(args: argparse.Namespace) -> None:
     collector = Collector(args.out, args.quiet,
                           False if args.no_color else None)
-    loop = asyncio.get_running_loop()
-    servers = []
-
-    if args.proto in ("udp", "both"):
-        await loop.create_datagram_endpoint(
-            lambda: UdpProtocol(collector),
-            local_addr=(args.host, args.port),
-        )
-        servers.append("udp")
-
-    if args.proto in ("tcp", "both"):
-        async def on_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-            while True:
-                line = await reader.readline()
-                if not line:
-                    break
-                collector.handle_line(line, "tcp")
-            writer.close()
-
-        await asyncio.start_server(on_tcp, args.host, args.port)
-        servers.append("tcp")
-
-    print(f"listening on {args.host}:{args.port} ({'+'.join(servers)})")
-    print(f"appending to {collector.path}")
-    print("press Ctrl-C to stop\n")
-
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
+            loop = asyncio.get_running_loop()
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:
             pass
+    print("press Ctrl-C to stop\n")
     try:
-        await stop.wait()
+        await serve(collector, args.host, args.port, args.proto, stop)
     finally:
         # Windows has no loop.add_signal_handler(); Ctrl-C surfaces as
         # KeyboardInterrupt, but the summary/flush path must still run.

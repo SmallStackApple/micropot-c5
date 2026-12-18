@@ -24,7 +24,8 @@ aliases, while streaming structured JSON events to a PC collector.
 - Runtime configuration through NVS, a signed control channel or serial CLI
 - Per-persona recommended/minimal/full presets, service/identity overrides and
   independently selectable stack419 fingerprint profiles
-- UDP/TCP JSONL event collection and a multi-device management web UI
+- UDP/TCP JSONL event collection and an integrated multi-device operations UI
+  with live health, performance history, per-device journals and management
 - Host unit tests and hardware-oriented fingerprint/golden regression tools
 
 ## Documentation
@@ -61,7 +62,7 @@ aliases, while streaming structured JSON events to a PC collector.
                                             |
                                       ESP32-C5 WiFi / W5500
 
- services --> mp_log event bus --UDP/TCP--> tools/log_collector.py
+ services --> mp_log event bus --UDP/TCP--> micropot_web.py / log_collector.py
 ```
 
 Most protocol services run on `mp_xport` and contain no vendor response data;
@@ -73,7 +74,11 @@ component inventory and invariants.
 ## Prerequisites
 
 - ESP-IDF **v6.1** (locked)
-- Python 3.10+ for PC-side tools; the scripts use only the standard library
+- Python 3.10+ for PC-side tools. The collector and CLI use only the standard
+  library; the integrated web console also requires FastAPI and Uvicorn from
+  [`tools/requirements-web.txt`](tools/requirements-web.txt).
+- Node.js 22+ and npm for rebuilding the local React operations console under
+  `web/`.
 - An ESP32-C5 N16R8 board for firmware and hardware validation
 
 On the original Linux development machine, ESP-IDF is activated with:
@@ -134,13 +139,21 @@ required by ESP-IDF 6.1 rather than built into `esp_eth` itself.
 
 ## Quick start
 
-1. Start the collector on a PC attached to the same isolated LAN:
+1. Start the integrated collector and operations console on a PC attached to
+   the same isolated LAN (edit the device addresses and PSKs first):
 
    ```sh
-   python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both
+    cp tools/devices.example.json tools/devices.json
+    python3 -m pip install -r tools/requirements-web.txt
+    npm --prefix web ci
+    npm --prefix web run build
+    python3 tools/micropot_web.py
    ```
 
-   On Windows, use `python` instead of `python3`.
+   On Windows, use `copy` and `python`. This starts the web UI on
+   `127.0.0.1:8080` and UDP/TCP collection on port 9999. For capture-only use,
+   `python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both`
+   remains available.
 
 2. Configure and flash the firmware. The serial log reports the primary IP:
 
@@ -154,7 +167,9 @@ required by ESP-IDF 6.1 rather than built into `esp_eth` itself.
    python3 tools/mock_client.py --host 192.168.1.100 --persona camera --mode all
    ```
 
-4. Watch JSONL events under `logs/micropot-YYYYMMDD.jsonl`.
+4. Watch current health, trends and recent events in the web UI's running
+   centre. Raw JSONL is under `logs/micropot-YYYYMMDD.jsonl`, with
+   device-isolated copies under `logs/devices/<name>/`.
 
 Runtime configuration, virtual-device aliases and the management web UI are
 covered in [`docs/OPERATIONS.md`](docs/OPERATIONS.md). Service behaviour and
@@ -164,7 +179,8 @@ real-tool examples are in [`docs/PERSONAS.md`](docs/PERSONAS.md) and
 ## Test
 
 ```sh
-make -C test/host
+python -m unittest discover -s test/pc -v  # native PC tool tests
+make -C test/host                         # pure firmware component tests
 ```
 
 The host tests use POSIX sockets and OpenSSL. Run them in WSL2 on Windows.

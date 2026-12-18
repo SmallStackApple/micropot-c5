@@ -94,16 +94,30 @@ Notes:
 
 ## 5. PC-side tools
 
-The Python scripts use only the standard library; no `pip install` step is
-required. Use `python`, not `python3`:
+The collector and CLI use only the standard library. The integrated web
+console uses FastAPI and Uvicorn; install its server dependency set,
+then build the local React bundle with Node.js 22+. Use `python`, not `python3`:
 
 ```powershell
-# Collector (allow it through Windows Firewall on private networks)
-python tools\log_collector.py --host 0.0.0.0 --port 9999 --proto both
-
-# Management web UI
+# Integrated web UI + UDP/TCP collector (allow Python through Windows
+# Firewall on private networks for the collector port, default 9999)
 copy tools\devices.example.json tools\devices.json
+python -m pip install -r tools\requirements-web.txt
+npm --prefix web ci
+npm --prefix web run build
 python tools\micropot_web.py
+```
+
+Edit `tools\devices.json` first. `host` is the management alias; for multiple
+nodes also set `event_host` to each node's primary/source IP so their journals
+cannot be mixed. The combined JSONL remains in `logs\`, and device-isolated
+copies are written below `logs\devices\<name>\`.
+
+The old two-process mode is still supported:
+
+```powershell
+python tools\log_collector.py --host 0.0.0.0 --port 9999 --proto both
+python tools\micropot_web.py --no-collector
 ```
 
 The web UI binds `127.0.0.1` by default. If you bind it to a LAN address,

@@ -13,3 +13,14 @@ __pycache__/
 test/host/test_*
 !test/host/*.c
 !test/host/*.h
+
+# Operations console dependencies, builds and local review artifacts
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+.taste-skill/chrome-*/
+.taste-skill/gate/
+.taste-skill/shots/
+.taste-skill/consistency/
+.taste-skill/layout/
+.taste-skill/perf.json

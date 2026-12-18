@@ -34,7 +34,7 @@ mp_telnet mp_http_ui mp_ssh_banner mp_apache mp_ssh_server mp_ftpd
    mp_stack419: Linux 4.19 wire behaviour (raw-PCB TCP/IP)
        ^
        |
-   mp_log: generic event bus --UDP/TCP--> tools/log_collector.py
+   mp_log: generic event bus --UDP/TCP--> micropot_web.py / log_collector.py
 ```
 
 Two invariants keep the system extensible:
@@ -55,7 +55,7 @@ Two invariants keep the system extensible:
 | `components/mp_cfg` | typed/validated runtime configuration, self-describing schema metadata and NVS persistence |
 | `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
 | `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, UDP/TCP transport, NVS boot counter |
-| `components/mp_perf` | serial health line and structured runtime resource events |
+| `components/mp_perf` | shared memory/network/CPU/task snapshot, serial health line and structured runtime history/alert events; `mp_ctl status` and `system.perf` use the same sampler, with on-demand per-task details in `mp_ctl tasks` |
 | `components/mp_net` | WiFi STA and/or W5500 Ethernet, per-interface state, default-route/scope selection, static IP, MAC/hostname spoofing |
 | `components/mp_linekit` | line reader (echo/backspace/IAC), send helpers, canned-command lookup |
 | `components/mp_linuxfs` | fake filesystem primitives (static tree, lookup, path normalisation) |
@@ -68,8 +68,44 @@ Two invariants keep the system extensible:
 | `components/mp_ftpd` | vsftpd 3.0.3-style FTP honeypot, read-only fs, PASV pool |
 | `components/brands/mp_brand_*` | vendor behaviour tables (HIKVISION camera / TP-LINK router / HP printer / Linux 4.19 server) + fake trees + SSH host keys |
 | `main` | Kconfig + boot sequence |
-| `tools` | PC-side collector, mock attacker, golden regression check, key generation |
+| `tools` | FastAPI/Uvicorn backend and React/Vite operations console, integrated collector/observability/management service, standalone collector and CLI, mock attacker, golden regression check, key generation |
 | `test/host` | host unit tests for the pure sources (no hardware needed) |
+| `web` | React/TypeScript operations console with Vite, TanStack Query, React Router and on-demand Recharts; production output in `web/dist` |
+| `test/pc` | offline collector/journal and FastAPI regression tests, plus isolated UI review fixtures |
+
+## PC operations service
+
+`tools/micropot_web.py` retains the CLI and compatibility helpers. It starts
+one Uvicorn process using `tools/micropot_web_app`:
+
+- `app.py` owns application lifespan, authentication, bounded request bodies,
+  same-origin mutation checks, response security headers, API routes and SPA
+  assets. Unknown API/asset paths remain errors; extensionless frontend routes
+  fall back to the built `index.html`.
+- `store.py` owns registry persistence, redacted snapshots, event attribution,
+  alerts and per-device command locks. Registry environment PSK references are
+  preserved on disk; state responses omit the PSKs.
+- `poller.py` supervises independent device tasks. Blocking signed management
+  requests run in worker threads; commands to the same device are serialized.
+  Polling retains the last good snapshot and marks offline after two failures.
+  Task details and paginated configuration are requested on demand.
+- `journals.py` bounds JSONL/performance reads, advances byte cursors only over
+  complete lines and streams exports. The embedded collector retains combined
+  journals and routes device copies by the registered event source IP.
+
+The browser queries cached state every five seconds and performs explicit
+management operations through `/api/dev/<name>`. Configuration writes are
+sequential and retain failed/unattempted edits after partial success. Logs use
+incremental byte cursors and a 2,000-event client window. Chart code loads only
+when performance samples exist. Fonts and design assets are served locally;
+the runtime needs no CDN, Node process or frontend development server.
+
+The existing `/api/state`, `/api/dev/<name>/{status,slots,cfg,perf,logs,export,cmd,delete}`
+and `/api/devices` routes retain their response envelopes. On-demand tasks use
+`/api/dev/<name>/tasks`; authenticated API metadata is available at
+`/api/openapi.json`. The browser sends `X-Token`; query-token support remains
+for compatible callers. Firmware configuration and the HMAC wire protocol
+are unchanged by this web layer.
 
 ## Transport abstraction (`mp_xport`)
 

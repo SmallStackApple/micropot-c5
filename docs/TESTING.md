@@ -4,6 +4,19 @@ Host tests, firmware builds and hardware checks cover different risks. A
 passing host suite does not validate WiFi, wire fingerprints, flash layout or
 concurrent on-device memory use.
 
+## PC tool regression tests
+
+The standard-library Python suite checks combined/per-device journaling,
+multi-device source attribution, refusal to guess ambiguous ownership,
+performance-history ordering and registry persistence. It runs natively on
+Windows, Linux and macOS without hardware or third-party packages:
+
+```sh
+python -m unittest discover -s test/pc -v
+```
+
+On Windows use `python -m unittest discover -s test\pc -v`.
+
 ## Host unit tests
 
 The host suite compiles pure component sources directly with ESP/lwIP stubs.
@@ -63,8 +76,19 @@ build\test_console_editor.exe
 
 ## Python tools
 
-The scripts under `tools/` use only the Python 3 standard library. A quick
-syntax check can be run without device access:
+The collector and CLI use the Python 3 standard library. The web backend
+uses FastAPI/Uvicorn; its offline API tests also use HTTPX. Install the pinned
+test dependencies and run the PC regression suite without device access:
+
+```sh
+python3 -m pip install -r tools/requirements-web-dev.txt
+python3 -m unittest discover -s test/pc -v
+```
+
+The suite covers device journal isolation, environment PSK references,
+collector startup/shutdown, independent polling, authenticated APIs,
+command validation, bounded request bodies, log cursors/partial lines,
+JSONL/CSV exports and SPA routes. A separate syntax check is available:
 
 ```sh
 python3 -m compileall -q tools
@@ -72,6 +96,35 @@ python3 -m compileall -q tools
 
 On Windows use `python` instead of `python3`. This checks syntax only; signed
 control-channel and collector behaviour still need integration testing.
+
+## React operations console
+
+Node.js 22+ and npm are required only to develop or rebuild the frontend:
+
+```sh
+npm --prefix web ci
+npm --prefix web test -- --reporter=dot
+npm --prefix web run build
+```
+
+Vitest exercises registration across background refresh, partial configuration
+save failure, device removal confirmation, access-token authentication and log
+filter/detail workflows. The build also checks TypeScript. For local development,
+run the Python service on port 8080 and `npm --prefix web run dev`; Vite proxies
+`/api` to that service. Production serves `web/dist` directly through FastAPI.
+
+For visual review with synthetic device data and temporary journals:
+
+```sh
+python3 test/pc/serve_web_review.py
+```
+
+Open `http://127.0.0.1:8086/`. This fixture never loads the real registry or
+device PSKs. Check overview, running centre, logs, slot configuration, system
+settings and dialogs at 1440, 1024, 820, 768, 390 and 320 pixels. Verify Tab,
+Shift-Tab, Escape, mobile navigation, visible focus and reduced motion. Tables
+may scroll inside their panel; the document must not scroll sideways. These
+checks do not prove hardware configuration writes or firmware load behaviour.
 
 ## Firmware build
 
@@ -253,7 +306,20 @@ connections, SSH pre-authentication floods and connection-churn tests. Watch:
 
 - `svc.overload`, `log.dropped` and `session.reaped` events
 - `system.perf` / management `status` heap, PSRAM, TCB and session watermarks
-- unexpected task-watchdog resets or collector-induced stalls
+- `heap_largest` under repeated SSH KEX, `syn_dropped`/`retransmits` during
+  connection floods, `s419_tx_errors`, collector send failures and CPU%
+- unexpected task-watchdog resets or collector-induced stalls; inspect
+  `micropotctl.py ... tasks` runtime and stack watermarks after the run
+
+For alert verification, temporarily set `perf.int_s=5`, then raise
+`perf.heap_kb`/`perf.psram_kb` above the corresponding minimum watermark and
+lower `perf.temp_warn_c` below the current temperature. Each should emit one
+`system.alert` edge; restoring a normal threshold re-arms the temperature
+alert, while the PSRAM minimum-watermark alert remains latched. Drive TCBs
+to at least 15/16 of `stack.tcbs` for `tcb_near_cap`.
+Restore all thresholds afterwards. Confirm the serial `stats:` line, management
+`status`, collector JSON and web history carry the same new values without a
+truncated `system.perf` data object.
 
 Leave console event echo and periodic link probes disabled during load tests.
 Record firmware configuration with results because session, ring, TCB and

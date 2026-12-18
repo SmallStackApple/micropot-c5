@@ -92,8 +92,8 @@ Event types include `net.up`, `svc`, `svc.overload`, `telnet.connect`,
 `telnet.login_attempt`, `telnet.command`, `telnet.disconnect`, `http.request`,
 `http.login_attempt`, `http.notfound`, `ssh.connect`, `ssh.banner`,
 `ssh.disconnect`, `ssh.auth_attempt`, `ssh.command`, `ftp.login_attempt`,
-`ftp.download`, `system.config`, `system.config_warn`, `system.perf` and
-`log.dropped`.
+`ftp.download`, `system.config`, `system.config_warn`, `system.perf`,
+`system.alert` and `log.dropped`.
 
 Notable fields and behaviour:
 
@@ -101,8 +101,43 @@ Notable fields and behaviour:
   `closed`, `auth_failed` or `send_error`.
 - `ssh.banner.client` holds the client version string.
 - `svc.overload` is emitted when `CONFIG_MICROPOT_MAX_SESSIONS` is exhausted.
-- `system.perf` and management `status` expose runtime memory and session
-  watermarks; see [`MEMORY.md`](MEMORY.md).
+- `system.perf` provides periodic history for memory, session, TCB, radio,
+  temperature and log watermarks. Management `status` uses the same
+  `mp_perf_snapshot()` sampler, so its current values do not depend on a
+  collector or a recent performance event; see [`MEMORY.md`](MEMORY.md).
+
+`system.perf` fields are grouped as follows. Session/SYN/retransmit/RST,
+byte/error, collector-failure and wolfSSL allocation counters are cumulative
+since boot; use differences between samples for rates. `log_dropped` retains
+the logger's pending drop-report semantics, while `tick_delta` and CPU% are
+per-interval measurements.
+
+| Area | Fields |
+|---|---|
+| Internal/PSRAM memory | `heap_free`, `heap_min`, `heap_largest`, `psram_free`, `psram_min` |
+| Sessions and TCBs | `sessions`, `sessions_accepted`, `session_overloads`, `tcbs`, `tcb_cap`, `tcb_estab`, `tcb_syn_recv`, `tcb_time_wait` |
+| s419 traffic | `syn_rx`, `syn_dropped`, `s419_accepts`, `retransmits`, `rst_sent`, `s419_rx_bytes`, `s419_tx_bytes`, `s419_tx_errors` |
+| wolfSSL and lwIP | `wolf_cur`, `wolf_peak`, `wolf_allocs`; `lwip_tcp_pcb`, `lwip_pbuf` and their `*_max` pool watermarks |
+| Collector health | `log_dropped`, `log_queued`, `log_send_failed`, `log_reconnects` |
+| System/radio | `uptime_s`, `task_count`, `reset_reason`, `cpu_mhz`, `cpu_pct_x10`, `rssi`, `temp_c_x10`, `rx_age_ms`, `tick_delta` |
+
+`heap_largest` detects fragmentation that a healthy total-free figure can
+hide. `cpu_pct_x10` is whole-system busy percentage times ten over the last
+sampling interval (zero until two samples exist); the esp_timer-backed
+FreeRTOS run-time stats are enabled in `sdkconfig.defaults`. `rx_age_ms` is
+`-1` before any inbound packet, and `temp_c_x10` is `-1270` when unavailable.
+s419 byte counters cover valid inbound TCP IPv4 packets and all successful
+engine output; the 64-bit diagnostic snapshots can very rarely tear while the
+tcpip thread updates them.
+
+Alerts use `system.alert` with `kind`/`value`: `heap_min`, `psram_min`,
+`temp_high`, `tcb_near_cap` (15/16 of the configured TCB ceiling),
+`tcpip_tick_stalled` (two consecutive zero heartbeat deltas) and
+`log_dropped`. Thresholds are `perf.heap_kb`, `perf.psram_kb` and
+`perf.temp_warn_c` (0 disables the temperature alert). Temperature, TCB and
+heartbeat alerts re-arm after recovery. Internal-heap and PSRAM minimum
+watermarks never recover on their own, so those alerts are once per boot
+unless their configured threshold is subsequently lowered.
 
 Console event echo is disabled by default (`CONFIG_MICROPOT_LOG_CONSOLE`).
 Normal ESP-IDF diagnostic logs remain enabled. When event echo is enabled,
@@ -126,7 +161,7 @@ Keys marked `needs_reboot` are stored remotely but applied only after the
 
 | Live-immediate keys | Reboot-applied keys |
 |---|---|
-| `log.console`, `perf.int_s`, `perf.heap_kb` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
+| `log.console`, `perf.int_s`, `perf.heap_kb`, `perf.psram_kb`, `perf.temp_warn_c` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
 | `cred.root`, `cred.admin` (shadow re-hashes on change) | `persona` (empty = Kconfig default) |
 | `ctl.psk`, `ctl.admin` | `port.telnet`, `port.http`, `port.ssh`, `port.ftp` |
 | `ssh.preauth_max` (1–8 pre-auth connections; KEX compute is serialized) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |
@@ -359,9 +394,17 @@ Use the Python client:
 python3 tools/micropotctl.py --host <mgmt-ip> --psk ... status
 ```
 
-It supports `--tcp`, `--raw` and the commands `ping`, `status`, `list`, `get`,
-`set`, `unset`, `schema`, `personas`, `preset`, `reset`, `log.stats`,
-`log.test` and `reboot`.
+It supports `--tcp`, `--raw` and the commands `ping`, `status`, `tasks`,
+`list`, `get`, `set`, `unset`, `schema`, `personas`, `preset`, `reset`,
+`log.stats`, `log.test` and `reboot`.
+
+`tasks [OFFSET]` returns task name, state, priority, minimum free stack
+(`stack_hwm`, bytes) and cumulative run time (`runtime_us`, esp_timer units).
+It is paginated like `schema`: pass the returned nonzero `next` value as the
+offset. The 32-bit `runtime_us` counter wraps after about 71.6 minutes; the
+periodic CPU sampler handles that wrap when calculating its interval delta.
+Keeping these details on demand avoids enlarging every periodic perf event
+with a variable-length task list.
 
 The serial `micropot>` REPL provides configuration and status commands without
 HMAC as a local rescue path. Serial event commands are named `logstats` and
@@ -402,24 +445,71 @@ cancelled, including while the prompt is idle; no ANSI redraw is attempted.
 `list [prefix] [--overrides]` filters configuration keys; `*` marks overrides
 and `[reboot]` marks changes that require restart.
 
-## Management web UI
+## Integrated operations web UI
 
-`tools/micropot_web.py` is a standard-library-only, multi-device dashboard
-using the signed control protocol and the collector's JSONL files:
+`tools/micropot_web.py` is the compatibility entry point for the FastAPI and
+React operations console. The Python collector, per-device JSONL journals,
+live performance cache and signed management protocol remain in the same
+process. Install the server requirements and build the bundled frontend once:
 
 ```sh
 cp tools/devices.example.json tools/devices.json   # edit hosts + PSKs
-python3 tools/log_collector.py --host 0.0.0.0 --port 9999 &
+python3 -m pip install -r tools/requirements-web.txt
+npm --prefix web ci
+npm --prefix web run build
 python3 tools/micropot_web.py                      # http://127.0.0.1:8080
 ```
 
-On Windows, use `copy` instead of `cp` and start the collector in a separate
-terminal.
+On Windows, use `copy` instead of `cp` and `python` instead of `python3`.
+The built assets are served from `web/dist`; the service does not use a CDN.
+Node.js 22+ is needed on the build machine. For offline deployment, copy the
+complete `web/dist` directory and install the pinned Python requirements from
+a prepared wheel directory (`pip install --no-index --find-links <wheels> -r
+tools/requirements-web.txt`). Node and npm are not required on the runtime
+host. The default bundle path is relative to the project, independent of the
+launch directory; `--static-dir <path>` selects another build location. Keep
+the frontend bundle and backend from the same checkout. If `/` returns 404,
+check that `web/dist/index.html` exists and rebuild or correct `--static-dir`.
 
-The UI provides per-device status, live JSONL filtering, runtime config
-editing, sensitive-key warnings and tiered confirmation for destructive
-commands. `tools/devices.json` is git-ignored. A PSK written as
-`"${ENV_VAR}"` is read from the environment instead of stored directly.
+Existing registries, `${ENV_VAR}` PSKs and CLI flags remain supported. The
+backend polls each device independently; signed commands for one device are
+serialized. Two consecutive polling failures mark a device offline, retaining
+the last successful snapshot. Task snapshots are read only when requested.
+The **Running centre** shows the live management snapshot, performance history,
+recent events and common actions together. **Device configuration** owns
+personas/services; **System settings** owns log, performance, network and
+management keys, with advanced raw configuration and destructive operations
+behind secondary controls. Sending a test event refreshes the recent-event
+view and highlights the received `log.test` event.
+Configuration writes are applied one key at a time. A partial failure keeps
+unsaved edits visible and reports how many keys succeeded; it does not roll
+back successful writes. Check the remaining edits before retrying. Reboot
+requires confirmation; reset and registry removal require the device name.
+The log view follows byte cursors and keeps at most 2,000 loaded events;
+JSONL/CSV export downloads the entire selected file. Performance history is
+bounded to 120 recent `system.perf` events. Missing old-firmware metrics remain
+unavailable rather than becoming zero.
+
+The combined journal remains `logs/micropot-YYYYMMDD.jsonl`. The embedded
+collector also writes device-isolated journals under
+`logs/devices/<device-name>/`. Set each registry entry's `event_host` to the
+node's primary/source IP (normally the address printed as `honeypot online`),
+which may differ from its management alias in `host`. With one registered
+node, an unmatched source can fall back to that node; with multiple nodes,
+ambiguous events are counted as unmatched and are never assigned by guesswork.
+The running centre reports this counter so a missing `event_host` is visible.
+
+Use the collector options to change its defaults:
+
+```sh
+python3 tools/micropot_web.py --collect-host 0.0.0.0 --collect-port 9999 \
+    --collect-proto both --log-dir logs
+```
+
+To retain the former two-process deployment, start `log_collector.py` normally
+and pass `--no-collector` to the web UI. In that mode the UI reads each entry's
+existing `logs` directory directly; the standalone collector does not create
+per-device journals.
 
 The UI binds `127.0.0.1` by default. LAN exposure requires an explicit bind
 address and a token:
@@ -428,7 +518,9 @@ address and a token:
 python3 tools/micropot_web.py --bind 0.0.0.0 --token <secret>
 ```
 
-`MICROPOT_WEB_TOKEN` can supply the token through the environment.
+`MICROPOT_WEB_TOKEN` can supply the token through the environment. A device
+PSK written as `"${ENV_VAR}"` is read from the environment instead of stored
+directly. `tools/devices.json` is git-ignored.
 
 ## Logging reliability
 

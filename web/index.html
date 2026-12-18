@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-radius="soft" data-ground="sage" data-buttons="arrow" data-motion>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>MicroPot：蜜罐设备运维控制台</title>
+    <meta name="description" content="在隔离实验网络中管理 MicroPot 设备，查看运行状态、性能趋势和蜜罐事件。" />
+    <meta name="site-kind" content="software" />
+    <meta name="page-type" content="software" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="MicroPot：蜜罐设备运维控制台" />
+    <meta property="og:description" content="设备管理、运行状态、性能趋势和事件采集集中在一个本地控制台。" />
+    <meta property="og:image" content="/favicon.svg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0f0f0f" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/system.css" />
+    <link rel="stylesheet" href="/assets/motion/motion.css" />
+    <script src="/assets/enter.js"></script>
+  </head>
+  <body>
+    <!--
+      type: software. Live operations console with a device sidebar,
+      compact overview, device list, collector status and alerts.
+      palette soot-pale-lime: near-black keeps dense operational data legible;
+      pale lime marks the primary action without competing with alert colours.
+      type: schibsted. The original pinned-chapters and grain-gradient deal
+      is omitted here to keep monitoring data visible and reduce motion.
+    -->
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/assets/system.js"></script>
+    <script type="module" src="/assets/motion/motion.js"></script>
+  </body>
+</html>
