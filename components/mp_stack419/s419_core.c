@@ -211,9 +211,10 @@ s419_fp_ctx_t *s419_fp_for_ip(uint32_t vaddr)
 void s419_udp_send(uint32_t lip, uint32_t rip, uint16_t lport, uint16_t rport,
                    const void *data, size_t len)
 {
-    static uint8_t pkt[1400];
-    if (len > sizeof(pkt) - S419_IP_HLEN - 8) {
-        len = sizeof(pkt) - S419_IP_HLEN - 8; /* truncated reply beats none */
+    static uint8_t pkt[MP_S419_UDP_TX_DATA_MAX + S419_IP_HLEN + 8];
+    if (len > MP_S419_UDP_TX_DATA_MAX) {
+        /* Last-resort safeguard; structured callers must bound their payloads. */
+        len = MP_S419_UDP_TX_DATA_MAX;
     }
     s419_fp_ctx_t *fp = s419_fp_for_ip(PP_HTONL(lip));
     size_t n = s419_build_udp(pkt, data, len, s419_icmp_ipid(fp),

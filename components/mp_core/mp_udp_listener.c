@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "mp_udp_listener.h"
 #include "mp_util.h"
+#include "mp_xport.h"
 
 static const char *TAG = "mp_udp";
 
@@ -73,7 +74,7 @@ static void udp_loop(void *arg)
     uint8_t *buf = malloc(MP_UDP_BUF_MAX);
     if (!buf) {
         ESP_LOGE(TAG, "%s: no memory for receive buffer", ctx->cfg->name);
-        vTaskDeleteWithCaps(NULL);
+        mp_xport_task_exit();
     }
 
     for (;;) {

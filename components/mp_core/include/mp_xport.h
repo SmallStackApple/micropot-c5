@@ -92,6 +92,19 @@ const char *mp_xport_backend_name(void);
 /** Start listening through the active backend. */
 esp_err_t mp_xport_listen(const mp_listener_cfg_t *cfg);
 
+/* ---- PSRAM-stack task lifecycle --------------------------------------- */
+
+/** Create the shared reaper task. Call once from app_main before listeners
+ *  can accept connections. */
+esp_err_t mp_xport_init(void);
+
+/** Exit an xTaskCreateWithCaps() connection task. The persistent reaper
+ *  deletes the task from another context, which frees its PSRAM stack and
+ *  TCB synchronously. This avoids the per-connection temporary cleanup task
+ *  and its abort path in vTaskDeleteWithCaps(NULL) under memory pressure.
+ *  Never returns. */
+void mp_xport_task_exit(void) __attribute__((noreturn));
+
 /* ---- global session budget, shared by every backend -------------------- */
 
 bool     mp_xport_budget_take(void);

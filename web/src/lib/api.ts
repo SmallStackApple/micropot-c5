@@ -53,6 +53,9 @@ function devicePath(name: string, operation: string) {
 
 export const api = {
   state: () => request<StateResponse>("/api/state"),
+  setPollInterval: (poll_interval: number) => request<{ ok: true; poll_interval: number }>("/api/settings/poll", {
+    method: "POST", body: JSON.stringify({ poll_interval }),
+  }),
   login: async (value: string) => {
     setToken(value);
     try { return await api.state(); }

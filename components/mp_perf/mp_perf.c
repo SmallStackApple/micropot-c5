@@ -18,6 +18,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/stats.h"
+#include "nvs.h"
 
 #include "mp_cfg.h"
 #include "mp_log.h"
@@ -32,10 +33,32 @@ static const char *TAG = "mp_perf";
 #define PERF_TASK_STACK      5120
 #define PERF_TASK_STATS_MAX  48
 
+static TaskHandle_t s_perf_task;
+
+/* Zero disables periodic reporting; the shortest nonzero interval is 0.5 s. */
+static bool valid_perf_interval(const mp_cfg_value_t *v)
+{
+    return v && (v->u.u32 == 0 || v->u.u32 >= 500);
+}
+
+static uint32_t perf_interval_ms(void)
+{
+    return mp_cfg_u32("perf.int_ms", 60000);
+}
+
+static void perf_cfg_changed(const char *key)
+{
+    if (key && strcmp(key, "perf.int_ms") == 0 && s_perf_task) {
+        xTaskNotifyGive(s_perf_task);
+    }
+}
+
 static const mp_cfg_key_t s_cfg_keys[] = {
-    { .key = "perf.int_s", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 60 },
-      .u32_min = 0, .u32_max = 3600, .group = "performance",
-      .description = "Performance sampling interval", .unit = "s" },
+    { .key = "perf.int_ms", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 60000 },
+      .u32_min = 0, .u32_max = 3600000, .validate = valid_perf_interval,
+      .group = "performance", .on_change = perf_cfg_changed,
+      .description = "Performance sampling interval (0 or >=500, milliseconds)",
+      .unit = "ms" },
     { .key = "perf.heap_kb", .type = MP_CFG_T_U32, .dflt = { .u.u32 = 32 },
       .u32_min = 8, .u32_max = 512, .group = "performance",
       .description = "Low internal heap warning threshold", .unit = "KiB" },
@@ -291,20 +314,45 @@ static void perf_round(void)
 static void perf_task(void *arg)
 {
     (void)arg;
+    s_perf_task = xTaskGetCurrentTaskHandle();
     for (;;) {
-        uint32_t interval = mp_cfg_u32("perf.int_s", 60);
-        if (interval == 0) {
-            interval = 5; /* re-check the knob soon while disabled */
-            vTaskDelay(pdMS_TO_TICKS(interval * 1000));
+        uint32_t interval_ms = perf_interval_ms();
+        if (interval_ms == 0) {
+            /* Re-check the knob soon while disabled; a set also wakes us. */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
             continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(interval * 1000));
-        perf_round();
+        /* A config change wakes the wait so the new interval applies at once. */
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval_ms)) == 0) {
+            perf_round();
+        }
     }
+}
+
+/* Older firmware stored the interval as whole seconds in perf.int_s.
+ * Convert that override once to perf.int_ms unless the new key is already
+ * present, then drop the legacy key. */
+static void migrate_legacy_interval(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("mpc", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    uint32_t legacy = 0, current = 0;
+    bool has_legacy = nvs_get_u32(h, "perf.int_s", &legacy) == ESP_OK;
+    bool has_new = nvs_get_u32(h, "perf.int_ms", &current) == ESP_OK;
+    if (has_legacy && !has_new && legacy <= 3600) {
+        if (nvs_set_u32(h, "perf.int_ms", legacy * 1000) == ESP_OK) {
+            nvs_erase_key(h, "perf.int_s");
+            nvs_commit(h);
+        }
+    }
+    nvs_close(h);
 }
 
 esp_err_t mp_perf_init(void)
 {
+    migrate_legacy_interval();
     mp_cfg_register(s_cfg_keys, sizeof(s_cfg_keys) / sizeof(s_cfg_keys[0]));
 
     /* die temperature: nice-to-have, never fatal */
@@ -319,5 +367,6 @@ esp_err_t mp_perf_init(void)
     if (xTaskCreate(perf_task, "mp_perf", PERF_TASK_STACK, NULL, 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+    /* s_perf_task is published by perf_task itself before its first wait. */
     return ESP_OK;
 }

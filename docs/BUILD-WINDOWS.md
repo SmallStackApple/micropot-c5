@@ -73,8 +73,10 @@ Set at least:
 
 - Network interface(s); WiFi SSID / password when WiFi is used
 - For W5500: actual SPI/INT/RST GPIOs and DHCP or static IPv4 settings
-- *Structured logging* → collector IPv4 (`Log host`) and port
+- *Management plane* → management IPv4 and a non-default control PSK
 - *Device persona* (camera / router / printer / Linux 4.19)
+- Legacy collection only: set `log.unified=false`, then configure the collector
+  IPv4 (`Log host`) and port. The default unified stream needs neither.
 
 Then find the COM port in Device Manager (*Ports (COM & LPT)*) and flash:
 
@@ -90,7 +92,7 @@ Notes:
 - The serial console prints the obtained IP, e.g.
   `honeypot online at 192.168.1.100`.
 - `CONFIG_MICROPOT_LOG_CONSOLE` is off by default; events go to the
-  collector, not to the serial console.
+  authenticated management stream, not to the serial console.
 
 ## 5. PC-side tools
 
@@ -99,21 +101,23 @@ console uses FastAPI and Uvicorn; install its server dependency set,
 then build the local React bundle with Node.js 22+. Use `python`, not `python3`:
 
 ```powershell
-# Integrated web UI + UDP/TCP collector (allow Python through Windows
-# Firewall on private networks for the collector port, default 9999)
+# Integrated web UI + unified management/event streams
 copy tools\devices.example.json tools\devices.json
 python -m pip install -r tools\requirements-web.txt
 npm --prefix web ci
 npm --prefix web run build
-python tools\micropot_web.py
+python tools\micropot_web.py --no-collector
 ```
 
-Edit `tools\devices.json` first. `host` is the management alias; for multiple
-nodes also set `event_host` to each node's primary/source IP so their journals
-cannot be mixed. The combined JSONL remains in `logs\`, and device-isolated
-copies are written below `logs\devices\<name>\`.
+Edit `tools\devices.json` first. Keep `"proto":"stream"`; `host` and `port`
+then identify the single management/event endpoint and the PSK authenticates
+the subscription. No `event_host` is needed, even with multiple nodes. The
+combined JSONL remains in `logs\`, and device-isolated copies are written below
+`logs\devices\<name>\`.
 
-The old two-process mode is still supported:
+The old two-process mode is still supported for `log.unified=false` and legacy
+`udp`/`tcp` registry entries (for multiple legacy nodes, set `event_host` to
+each node's primary/source IP):
 
 ```powershell
 python tools\log_collector.py --host 0.0.0.0 --port 9999 --proto both
@@ -183,7 +187,8 @@ Run them from WSL2 or Git Bash. The normal build does not need either shell.
 | `No such file or directory: .../managed_components/...` | dependencies were deleted; run `idf.py reconfigure` |
 | `FileNotFoundError` / path too long | move the project to a short path and enable long paths |
 | `could not open port COMx` | another monitor is open, or the wrong COM port is selected |
-| firewall prompt / events never arrive | allow Python on private networks for the collector port (default 9999) |
+| no unified events | use `proto=stream`, keep `log.unified=true`, check `status.log_stream` |
+| legacy firewall prompt / events never arrive | allow Python on private networks for the legacy collector port (default 9999) |
 | `stale ts` from the control plane | two clients sent commands in the same millisecond; update the tools (monotonic ts) or retry |
 | raw `\033[...]` in collector output | terminal without VT support; use `--no-color` or Windows Terminal |
 

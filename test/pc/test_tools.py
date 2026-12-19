@@ -86,6 +86,26 @@ class DeviceJournalTests(unittest.TestCase):
         for dev in self.store.devices.values():
             self.assertEqual(micropot_web.list_log_files(dev), [])
 
+    def test_stream_identity_does_not_depend_on_source_ip(self):
+        self.store.add({"name": "one", "host": "192.0.2.20",
+                        "proto": "stream", "psk": "one-secret"})
+        self.store.add({"name": "two", "host": "192.0.2.20",
+                        "proto": "stream", "psk": "two-secret"})
+        self.store.enable_streaming()
+        evt = perf_event(1, 321, source="203.0.113.99")
+        self.store.ingest(
+            json.dumps(evt), evt, "stream", {"device": "two"},
+        )
+        one = self.store.devices["one"]
+        two = self.store.devices["two"]
+        self.assertEqual(micropot_web.list_log_files(one), [])
+        routed = micropot_web.read_log(
+            two, micropot_web.list_log_files(two)[0], None, 65536,
+        )["events"]
+        self.assertEqual(routed[0]["data"]["heap_free"], 321)
+        self.assertEqual(self.store.collector["unmatched"], 0)
+        self.assertEqual(self.store.collector["routed"], 1)
+
     def test_event_host_is_persisted(self):
         self.add("one", "192.0.2.100")
         reloaded = micropot_web.DeviceStore(self.store.path, self.store.log_root)
@@ -148,6 +168,32 @@ class CollectorReuseTests(unittest.TestCase):
                 collector.close()
                 store.close()
                 micropot_web.STORE = None
+
+    def test_stream_writes_journals_without_legacy_listener(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = micropot_web.DeviceStore(str(root / "devices.json"),
+                                             str(root / "logs"))
+            store.add({"name": "one", "host": "192.0.2.20",
+                       "proto": "stream", "psk": "test"})
+            store.enable_streaming()
+            collector = log_collector.Collector(str(root / "logs"), True,
+                                                on_event=store.ingest)
+            try:
+                raw = json.dumps(perf_event(1, 456)).encode()
+                collector.handle_line(raw, "stream", {"device": "one"})
+                self.assertFalse(store.collector["enabled"])
+                self.assertTrue(store.collector["streaming"])
+                dev = store.devices["one"]
+                routed = Path(micropot_web._logs_dir(dev),
+                              micropot_web.list_log_files(dev)[0])
+                self.assertEqual(json.loads(routed.read_text(encoding="utf-8"))
+                                 ["data"]["heap_free"], 456)
+                self.assertEqual(json.loads(Path(collector.path).read_text(encoding="utf-8"))
+                                 ["data"]["heap_free"], 456)
+            finally:
+                collector.close()
+                store.close()
 
 
 if __name__ == "__main__":

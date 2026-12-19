@@ -11,7 +11,8 @@ extern "C" {
 /* -------------------------------------------------------------------------
  * Performance monitoring
  *
- * Periodic system.perf event (interval from cfg key perf.int_s, 0 = off)
+ * Periodic system.perf event (interval from cfg key perf.int_ms in
+ * milliseconds, 0 = off, shortest nonzero interval 500 ms)
  * + edge-triggered system.alert events (memory watermarks, TCB pressure,
  * temperature, log drops and a stalled tcpip heartbeat). Also prints the
  * serial stats line formerly produced by main's stats_task.

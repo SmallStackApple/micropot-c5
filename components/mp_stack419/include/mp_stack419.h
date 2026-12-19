@@ -93,6 +93,11 @@ esp_err_t mp_s419_udp_listen(uint32_t vaddr, uint16_t port,
                              bool (*allow)(uint32_t src_ip_lwip),
                              mp_s419_udp_handler_t fn);
 
+/* Engine UDP output uses a 1400-byte IPv4 packet buffer. Structured callers
+ * must cap their payloads at this limit so a datagram is never cut off in the
+ * middle of JSON or another framed message. */
+#define MP_S419_UDP_TX_DATA_MAX (1400 - 20 - 8)
+
 /** Send a UDP datagram; callable from any task. */
 void mp_s419_udp_send(uint32_t lip, uint32_t rip, uint16_t lport,
                       uint16_t rport, const void *data, size_t len);

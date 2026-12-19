@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """micropot-web — integrated collection, observability and management.
 
-PC-side operations console that receives UDP/TCP JSONL events, talks to each
-device's HMAC-signed mp_ctl management plane and keeps per-device journals.
-The standalone log_collector.py remains available for capture-only use.
+PC-side operations console that multiplexes JSONL events and signed management
+over persistent per-device TCP streams. Legacy UDP/TCP collection remains
+available for old firmware, as does standalone log_collector.py.
 
     python3 tools/micropot_web.py
     python3 tools/micropot_web.py --bind 0.0.0.0 --token s3cret
     python3 tools/micropot_web.py --no-collector  # use an external collector
 
 Devices are registered in devices.json (see devices.example.json) and can
-also be added from the web UI. ``event_host`` identifies the primary/source
-IP used by a device's log connection when multiple devices share a collector.
+also be added from the web UI. ``proto=stream`` uses one authenticated endpoint
+for management and events. Only legacy multi-device collection needs
+``event_host`` to identify each device's primary/source IP.
 A PSK written as "${ENV_VAR}" is read from the environment instead of being
 stored in plaintext.
 
@@ -37,7 +38,8 @@ from micropot_web_app.journals import (
     read_log as _read_log,
 )
 from micropot_web_app.poller import (
-    POLL_INTERVAL, current_log_stats, device_items, device_schema, legacy_poller,
+    POLL_INTERVAL, POLL_INTERVAL_CHOICES, current_log_stats, device_items,
+    device_schema, legacy_poller,
 )
 from micropot_web_app.server import run_server
 from micropot_web_app.store import DeviceStore, expand_env as _expand_env
@@ -105,6 +107,11 @@ def main():
     )
     parser.add_argument("--port", type=int, default=8080, help="web UI port")
     parser.add_argument(
+        "--poll-interval", type=int, choices=POLL_INTERVAL_CHOICES,
+        default=os.environ.get("MICROPOT_POLL_INTERVAL", str(int(POLL_INTERVAL))),
+        help="device/page refresh interval in seconds (or env MICROPOT_POLL_INTERVAL)",
+    )
+    parser.add_argument(
         "--token", default=os.environ.get("MICROPOT_WEB_TOKEN"),
         help="access token required for /api/* (or env MICROPOT_WEB_TOKEN)",
     )
@@ -163,7 +170,7 @@ def main():
             static_dir=args.static_dir, log_dir=args.log_dir,
             collector_enabled=not args.no_collector,
             collect_host=args.collect_host, collect_port=args.collect_port,
-            collect_proto=args.collect_proto,
+            collect_proto=args.collect_proto, poll_interval=args.poll_interval,
         )
     except KeyboardInterrupt:
         pass

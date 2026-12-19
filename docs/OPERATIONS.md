@@ -4,23 +4,39 @@ This guide covers day-to-day operation on an isolated lab network. For the
 initial firmware build see the top-level [`README.md`](../README.md) or
 [`BUILD-WINDOWS.md`](BUILD-WINDOWS.md).
 
-## Collector and first interaction
+## Operations console and first interaction
 
-Start the collector on the PC attached to the same isolated LAN:
+The default `log.unified=true` transport carries management and structured
+events over one authenticated TCP connection to each device's `ctl.port`.
+Register the device with `"proto":"stream"` and start the integrated console:
+
+```sh
+python3 tools/micropot_web.py --no-collector
+```
+
+`--no-collector` disables only the legacy port-9999 listener; unified events
+are still written to the combined and per-device JSONL journals. No collector
+address, log port or `event_host` is needed in this mode. The connection is
+authenticated by the signed `stream` subscription and optional `ctl.admin`
+ACL, but it is not TLS encryption; keep it on the isolated lab network.
+
+In `idf.py menuconfig` → *MicroPot-C5 honeypot*, set at least:
+
+- WiFi SSID and password, or the W5500 network settings
+- Management address and control PSK
+- Primary persona (camera, router, printer or Linux 4.19)
+
+Old firmware always uses the legacy collector. For a standalone capture-only
+deployment with new firmware, set `log.unified=false`, configure `log.host`,
+`log.port` and `log.tcp`, then run the legacy collector:
 
 ```sh
 python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both
 ```
 
 On Windows use `python tools\log_collector.py ...` and allow Python through
-Windows Firewall on private networks. Events are appended to
+Windows Firewall on private networks. Legacy events are appended to
 `logs/micropot-YYYYMMDD.jsonl`.
-
-In `idf.py menuconfig` → *MicroPot-C5 honeypot*, set at least:
-
-- WiFi SSID and password
-- Collector IPv4 address (`Log host`) and port
-- Primary persona (camera, router, printer or Linux 4.19)
 
 After flashing, the serial log prints the primary address, for example
 `honeypot online at 192.168.1.100`. Exercise it with:
@@ -93,7 +109,7 @@ Event types include `net.up`, `svc`, `svc.overload`, `telnet.connect`,
 `http.login_attempt`, `http.notfound`, `ssh.connect`, `ssh.banner`,
 `ssh.disconnect`, `ssh.auth_attempt`, `ssh.command`, `ftp.login_attempt`,
 `ftp.download`, `system.config`, `system.config_warn`, `system.perf`,
-`system.alert` and `log.dropped`.
+`system.alert`, `log.dropped` and `log.stream`.
 
 Notable fields and behaviour:
 
@@ -102,9 +118,14 @@ Notable fields and behaviour:
 - `ssh.banner.client` holds the client version string.
 - `svc.overload` is emitted when `CONFIG_MICROPOT_MAX_SESSIONS` is exhausted.
 - `system.perf` provides periodic history for memory, session, TCB, radio,
-  temperature and log watermarks. Management `status` uses the same
-  `mp_perf_snapshot()` sampler, so its current values do not depend on a
-  collector or a recent performance event; see [`MEMORY.md`](MEMORY.md).
+  temperature and log watermarks. The reporting interval is `perf.int_ms`
+  (milliseconds, default 60000; 0 disables, minimum nonzero 500, maximum
+  3600000); it can be changed from the Running centre selector or raw
+  configuration and wakes the sampler immediately without a reboot. Legacy
+  `perf.int_s` overrides in NVS are migrated once at boot. Management `status`
+  uses the same `mp_perf_snapshot()`
+  sampler, so its current values do not depend on a collector or a recent
+  performance event; see [`MEMORY.md`](MEMORY.md).
 
 `system.perf` fields are grouped as follows. Session/SYN/retransmit/RST,
 byte/error, collector-failure and wolfSSL allocation counters are cumulative
@@ -161,7 +182,7 @@ Keys marked `needs_reboot` are stored remotely but applied only after the
 
 | Live-immediate keys | Reboot-applied keys |
 |---|---|
-| `log.console`, `perf.int_s`, `perf.heap_kb`, `perf.psram_kb`, `perf.temp_warn_c` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
+| `log.console`, `perf.int_ms`, `perf.heap_kb`, `perf.psram_kb`, `perf.temp_warn_c` | `wifi.ssid`, `wifi.pass`, `net.*` interface/MAC/hostname keys |
 | `cred.root`, `cred.admin` (shadow re-hashes on change) | `persona` (empty = Kconfig default) |
 | `ctl.psk`, `ctl.admin` | `port.telnet`, `port.http`, `port.ssh`, `port.ftp` |
 | `ssh.preauth_max` (1–8 pre-auth connections; KEX compute is serialized) | `vdev1..7.ip/persona`, `mgmt.ip`, `ctl.port` |
@@ -388,7 +409,30 @@ id=1 ts=1730000000 cmd=set k=log.port v=514 mac=<hmac-sha256>
 The HMAC-SHA256 key is `ctl.psk`; the signed message is everything before
 ` mac=`. Timestamps are monotonic per boot. Replies are JSON.
 
-Use the Python client:
+### Unified management and event stream
+
+A web registry entry with `"proto":"stream"` opens persistent TCP to the same
+`host`/`port` and sends a normally signed `cmd=stream` request. After the
+`{"id":N,"ok":true,"result":"ready"}` response, the connection multiplexes
+ordinary `id` responses and newline-framed JSON events containing `evt`.
+Requests can continue on that connection while the logger task pushes events.
+Only one event subscriber is active per device; other signed management
+clients retain their existing UDP or TCP behaviour. UDP cannot subscribe.
+
+The firmware mutex serialises complete response and event frames. The PC's
+single reader matches replies by request ID rather than arrival position and
+never writes management replies to JSONL. Events received before subscription
+acceptance are held until authentication succeeds and discarded on rejection.
+Device journals use the authenticated registry identity directly, even when
+two nodes have the same source address; `event_host` is not consulted.
+
+`status.log_unified` reports the configured transport and `status.log_stream`
+reports whether a subscriber is active. A `system.log.stream` event marks a
+new subscription and triggers replay of the offline ring. Setting
+`log.unified=false` selects the legacy `log.host`/`log.port` transport and
+causes stream subscription to fail explicitly.
+
+Use the Python client for ordinary one-shot management:
 
 ```sh
 python3 tools/micropotctl.py --host <mgmt-ip> --psk ... status
@@ -490,14 +534,16 @@ JSONL/CSV export downloads the entire selected file. Performance history is
 bounded to 120 recent `system.perf` events. Missing old-firmware metrics remain
 unavailable rather than becoming zero.
 
-The combined journal remains `logs/micropot-YYYYMMDD.jsonl`. The embedded
-collector also writes device-isolated journals under
-`logs/devices/<device-name>/`. Set each registry entry's `event_host` to the
-node's primary/source IP (normally the address printed as `honeypot online`),
-which may differ from its management alias in `host`. With one registered
-node, an unmatched source can fall back to that node; with multiple nodes,
-ambiguous events are counted as unmatched and are never assigned by guesswork.
-The running centre reports this counter so a missing `event_host` is visible.
+The combined journal remains `logs/micropot-YYYYMMDD.jsonl`. Both unified
+streams and the embedded legacy collector write device-isolated journals under
+`logs/devices/<device-name>/`. Unified streams use their authenticated device
+identity and need no `event_host`. For legacy collection, set each registry
+entry's `event_host` to the node's primary/source IP (normally the address
+printed as `honeypot online`), which may differ from its management alias in
+`host`. With one registered node, an unmatched legacy source can fall back to
+that node; with multiple nodes, ambiguous events are counted as unmatched and
+are never assigned by guesswork. The running centre reports this counter for
+legacy diagnostics; unified events do not increment it.
 
 Use the collector options to change its defaults:
 
@@ -506,10 +552,12 @@ python3 tools/micropot_web.py --collect-host 0.0.0.0 --collect-port 9999 \
     --collect-proto both --log-dir logs
 ```
 
-To retain the former two-process deployment, start `log_collector.py` normally
-and pass `--no-collector` to the web UI. In that mode the UI reads each entry's
-existing `logs` directory directly; the standalone collector does not create
-per-device journals.
+To retain the former two-process deployment, set `log.unified=false`, use
+`udp`/`tcp` registry entries, start `log_collector.py` normally and pass
+`--no-collector` to the web UI. With no unified devices, the UI reads each
+entry's existing `logs` directory directly; the standalone collector does not
+create per-device journals. With unified devices, `--no-collector` merely
+suppresses the legacy listener and the web process still writes their journals.
 
 The UI binds `127.0.0.1` by default. LAN exposure requires an explicit bind
 address and a token:
@@ -524,10 +572,13 @@ directly. `tools/devices.json` is git-ignored.
 
 ## Logging reliability
 
-UDP logging is best effort and cannot detect a silently dead collector. Use
-`log.tcp=true` when the SPIFFS ring spillover must preserve coverage through
-collector outages. Logging uses bounded connect/send timeouts so an
-unreachable collector cannot stall honeypot sessions.
+The default unified stream is connection-oriented: a missing subscriber or a
+send failure activates the same SPIFFS ring spillover used by legacy TCP.
+Successful delivery after reconnection drains oldest-first replay frames.
+Legacy UDP logging is best effort and cannot detect a silently dead collector;
+use `log.tcp=true` with `log.unified=false` only when retaining the separate
+legacy transport. Logging uses bounded connect/send timeouts so an unreachable
+peer cannot stall honeypot sessions.
 
 The fake filesystem is currently read-only. Uploads are simulated rather
 than persistently stored; see [`ROADMAP.md`](ROADMAP.md).

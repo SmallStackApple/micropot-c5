@@ -10,6 +10,8 @@ from datetime import datetime
 
 from micropot_proto import CtlError, call
 
+from .stream import UnifiedClient
+
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -40,9 +42,11 @@ class DeviceStore:
         self.runtime = {}
         self.alerts = []
         self.journals = {}
+        self.stream_clients = {}
+        self.stream_sink = None
         self.routed_logs = False
         self.collector = {
-            "enabled": False, "routed": 0, "unmatched": 0,
+            "enabled": False, "streaming": False, "routed": 0, "unmatched": 0,
             "log_root": self.log_root,
         }
         self._alert_id = 0
@@ -112,10 +116,18 @@ class DeviceStore:
 
     def remove(self, name):
         with self.lock:
+            client = self.stream_clients.pop(name, None)
+        if client is not None:
+            client.close()
+        with self.lock:
             self.devices.pop(name, None)
             self.runtime.pop(name, None)
             self.save()
         self._close_journal(name)
+
+    def has_streams(self):
+        with self.lock:
+            return any(dev["proto"] == "stream" for dev in self.devices.values())
 
     def names(self):
         with self.lock:
@@ -145,6 +157,34 @@ class DeviceStore:
                 enabled=True, host=host, port=port, proto=proto, error=None,
             )
 
+    def enable_streaming(self):
+        """Unified events use per-device journals even without port 9999."""
+        with self.lock:
+            self.routed_logs = True
+            self.collector["streaming"] = True
+
+    def set_stream_sink(self, sink):
+        with self.lock:
+            self.stream_sink = sink
+
+    def _stream_event(self, name, raw, evt):
+        self.enable_streaming()
+        with self.lock:
+            sink = self.stream_sink
+        if sink is not None:
+            # The explicit registry identity replaces legacy source-IP routing.
+            sink(raw, "stream", {"device": name})
+
+    def _stream_client(self, name, dev):
+        client = self.stream_clients.get(name)
+        if client is None:
+            client = UnifiedClient(
+                dev["host"], dev["port"], dev["psk"],
+                lambda raw, evt: self._stream_event(name, raw, evt),
+            )
+            self.stream_clients[name] = client
+        return client
+
     def collector_failed(self, message):
         with self.lock:
             self.collector["error"] = str(message)
@@ -167,11 +207,16 @@ class DeviceStore:
 
     def ingest(self, raw, evt, transport, peer):
         """Collector callback which also writes the attributed device journal."""
-        del transport
         with self.lock:
             if not self.routed_logs:
                 return
-            dev = self._route_event(evt, peer)
+            if transport == "stream":
+                # Only UnifiedClient supplies this context, after the signed
+                # subscription succeeds. Never infer identity from evt["sip"].
+                device_name = peer.get("device") if isinstance(peer, dict) else None
+                dev = self.devices.get(device_name)
+            else:
+                dev = self._route_event(evt, peer)
             if dev is None:
                 self.collector["unmatched"] += 1
                 return
@@ -200,6 +245,11 @@ class DeviceStore:
                 current[1].close()
 
     def close(self):
+        with self.lock:
+            clients = list(self.stream_clients.values())
+            self.stream_clients.clear()
+        for client in clients:
+            client.close()
         with self.journal_lock:
             for _, fp in self.journals.values():
                 fp.close()
@@ -219,6 +269,9 @@ class DeviceStore:
                 raise CtlError("unknown device")
             dev = dict(dev)
             ctl_lock = self.ctl_locks[name]
+            stream_client = (
+                self._stream_client(name, dev) if dev["proto"] == "stream" else None
+            )
         if dev["psk_missing"]:
             raise CtlError("PSK 来自环境变量但未设置（${...}）")
         readonly = cmd in {
@@ -228,6 +281,10 @@ class DeviceStore:
         with ctl_lock:
             for attempt in range(2 if readonly else 1):
                 try:
+                    if stream_client is not None:
+                        return stream_client.call(
+                            cmd, key, value, timeout=timeout,
+                        )
                     return call(
                         dev["host"], dev["port"], dev["psk"], cmd, key, value,
                         tcp=(dev["proto"] == "tcp"), timeout=timeout,

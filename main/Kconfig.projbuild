@@ -133,26 +133,6 @@ menu "MicroPot-C5 honeypot"
     endmenu
 
     menu "Honeypot services"
-        config MICROPOT_TELNET_PORT
-            int "Telnet port"
-            range 1 65535
-            default 23
-
-        config MICROPOT_HTTP_PORT
-            int "HTTP port"
-            range 1 65535
-            default 80
-
-        config MICROPOT_SSH_PORT
-            int "SSH port (banner-level honeypot)"
-            range 1 65535
-            default 22
-
-        config MICROPOT_FTP_PORT
-            int "FTP port (vsftpd-style honeypot)"
-            range 1 65535
-            default 21
-
         config MICROPOT_MAX_SESSIONS
             int "Max concurrent honeypot sessions (global budget)"
             range 2 32
@@ -258,7 +238,7 @@ menu "MicroPot-C5 honeypot"
 
     menu "Structured logging"
         choice MICROPOT_LOG_PROTO
-            prompt "Log transport"
+            prompt "Legacy log transport (runtime log.unified=false)"
             default MICROPOT_LOG_PROTO_UDP
             config MICROPOT_LOG_PROTO_UDP
                 bool "UDP (best effort, low overhead)"
@@ -267,11 +247,11 @@ menu "MicroPot-C5 honeypot"
         endchoice
 
         config MICROPOT_LOG_HOST
-            string "Collector IPv4 address"
+            string "Legacy collector IPv4 (log.unified=false)"
             default "192.168.1.10"
 
         config MICROPOT_LOG_PORT
-            int "Collector UDP/TCP port"
+            int "Legacy collector UDP/TCP port"
             range 1 65535
             default 9999
 

@@ -39,8 +39,17 @@
 #include "mp_ssh_banner.h"
 #include "mp_stack419.h"
 #include "mp_telnet.h"
+#include "mp_xport.h"
 
 static const char *TAG = "micropot";
+
+/* Compile-time fallbacks for the runtime-overridable service ports. The
+ * active values live in NVS/config (port.telnet, port.http, port.ssh,
+ * port.ftp) and can be changed without rebuilding. */
+#define DEFAULT_TELNET_PORT 23
+#define DEFAULT_HTTP_PORT   80
+#define DEFAULT_SSH_PORT    22
+#define DEFAULT_FTP_PORT    21
 
 /* Fatal startup error: log, give the collector a moment, then restart.
  * app_main must never return with services half-started. */
@@ -303,6 +312,7 @@ void app_main(void)
     /* Runtime config layer: opens the "mpc" NVS namespace; must precede any
      * component that registers keys or reads overrides (mp_log is first). */
     ESP_ERROR_CHECK(mp_cfg_init());
+    ESP_ERROR_CHECK(mp_xport_init()); /* persistent PSRAM-task reaper */
     mp_ctl_init(); /* registers mgmt/ctl config keys */
 
     /* Persona/brand/vdev data is pure data, so resolve it before bringing
@@ -380,19 +390,19 @@ void app_main(void)
     /* service ports: runtime-overridable, applied on the next boot */
     static const mp_cfg_key_t port_keys[] = {
         { .key = "port.telnet", .type = MP_CFG_T_U32,
-          .dflt = { .u.u32 = CONFIG_MICROPOT_TELNET_PORT },
+          .dflt = { .u.u32 = DEFAULT_TELNET_PORT },
           .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
           .group = "service", .description = "Global Telnet port fallback", .unit = "port" },
         { .key = "port.http", .type = MP_CFG_T_U32,
-          .dflt = { .u.u32 = CONFIG_MICROPOT_HTTP_PORT },
+          .dflt = { .u.u32 = DEFAULT_HTTP_PORT },
           .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
           .group = "service", .description = "Global HTTP port fallback", .unit = "port" },
         { .key = "port.ssh", .type = MP_CFG_T_U32,
-          .dflt = { .u.u32 = CONFIG_MICROPOT_SSH_PORT },
+          .dflt = { .u.u32 = DEFAULT_SSH_PORT },
           .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
           .group = "service", .description = "Global SSH port fallback", .unit = "port" },
         { .key = "port.ftp", .type = MP_CFG_T_U32,
-          .dflt = { .u.u32 = CONFIG_MICROPOT_FTP_PORT },
+          .dflt = { .u.u32 = DEFAULT_FTP_PORT },
           .u32_min = 1, .u32_max = 65535, .needs_reboot = true,
           .group = "service", .description = "Global FTP port fallback", .unit = "port" },
     };
@@ -400,12 +410,12 @@ void app_main(void)
     ESP_LOGI(TAG, "config registry: %u/%u keys",
              (unsigned)mp_cfg_count(), (unsigned)MP_CFG_MAX_KEYS);
 
-    mp_registry_register(mp_telnet_get_ops(), mp_bind_any(mp_cfg_u32("port.telnet", CONFIG_MICROPOT_TELNET_PORT)));
-    mp_registry_register(mp_http_ui_get_ops(), mp_bind_any(mp_cfg_u32("port.http", CONFIG_MICROPOT_HTTP_PORT)));
-    mp_registry_register(mp_apache_get_ops(), mp_bind_any(mp_cfg_u32("port.http", CONFIG_MICROPOT_HTTP_PORT)));
-    mp_registry_register(mp_ssh_banner_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", CONFIG_MICROPOT_SSH_PORT)));
-    mp_registry_register(mp_ssh_server_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", CONFIG_MICROPOT_SSH_PORT)));
-    mp_registry_register(mp_ftpd_get_ops(), mp_bind_any(mp_cfg_u32("port.ftp", CONFIG_MICROPOT_FTP_PORT)));
+    mp_registry_register(mp_telnet_get_ops(), mp_bind_any(mp_cfg_u32("port.telnet", DEFAULT_TELNET_PORT)));
+    mp_registry_register(mp_http_ui_get_ops(), mp_bind_any(mp_cfg_u32("port.http", DEFAULT_HTTP_PORT)));
+    mp_registry_register(mp_apache_get_ops(), mp_bind_any(mp_cfg_u32("port.http", DEFAULT_HTTP_PORT)));
+    mp_registry_register(mp_ssh_banner_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", DEFAULT_SSH_PORT)));
+    mp_registry_register(mp_ssh_server_get_ops(), mp_bind_any(mp_cfg_u32("port.ssh", DEFAULT_SSH_PORT)));
+    mp_registry_register(mp_ftpd_get_ops(), mp_bind_any(mp_cfg_u32("port.ftp", DEFAULT_FTP_PORT)));
 
     register_service_releases();
 
@@ -532,4 +542,6 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "serial console start failed: %s", esp_err_to_name(err));
     }
+    ESP_LOGI(TAG, "main stack high water mark: %u bytes free",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }

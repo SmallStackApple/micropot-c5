@@ -24,6 +24,8 @@ export interface DeviceStatus {
   log_queued?: number;
   log_send_failed?: number;
   log_reconnects?: number;
+  log_unified?: number;
+  log_stream?: number;
   syn_rx?: number;
   syn_dropped?: number;
   retransmits?: number;
@@ -47,7 +49,7 @@ export interface Device {
   host: string;
   event_host: string;
   port: number;
-  proto: "udp" | "tcp";
+  proto: "stream" | "udp" | "tcp";
   logs: string;
   online: boolean;
   status: DeviceStatus | null;
@@ -66,6 +68,7 @@ export interface DeviceAlert {
 
 export interface CollectorState {
   enabled: boolean;
+  streaming?: boolean;
   routed: number;
   unmatched: number;
   log_root: string;
@@ -80,6 +83,7 @@ export interface StateResponse {
   devices: Device[];
   alerts: DeviceAlert[];
   collector: CollectorState;
+  poll_interval: number;
   now: number;
 }
 
@@ -169,7 +173,7 @@ export interface DeviceInput {
   host: string;
   event_host?: string;
   port?: number;
-  proto?: "udp" | "tcp";
+  proto?: "stream" | "udp" | "tcp";
   psk?: string;
   logs?: string;
 }

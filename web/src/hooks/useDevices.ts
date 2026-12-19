@@ -6,7 +6,7 @@ export function useStateQuery(enabled = true) {
     queryKey: ["state"],
     queryFn: api.state,
     enabled,
-    refetchInterval: () => document.hidden ? false : 5000,
+    refetchInterval: query => document.hidden ? false : (query.state.data?.poll_interval ?? 2) * 1000,
     refetchIntervalInBackground: false,
     staleTime: 1500,
     retry: (count, error) => count < 2 && (error as { status?: number }).status !== 401,

@@ -59,6 +59,9 @@ class Collector:
         self.quiet = quiet
         self.use_color = _supports_color() if color is None else color
         self.on_event = on_event
+        # Unified devices have independent socket reader threads, while the
+        # legacy collector uses the asyncio loop. Serialize both file paths.
+        self._lock = threading.RLock()
         self._day = datetime.now().strftime("%Y%m%d")
         self.path = os.path.join(out_dir, f"micropot-{self._day}.jsonl")
         self.fp = open(self.path, "a", encoding="utf-8")
@@ -67,7 +70,8 @@ class Collector:
         self.by_src: Counter[str] = Counter()
 
     def close(self) -> None:
-        self.fp.close()
+        with self._lock:
+            self.fp.close()
 
     def _rotate_if_needed(self) -> None:
         """Start a new file when a long-running collector crosses midnight."""
@@ -92,6 +96,10 @@ class Collector:
                 f"{' '.join(parts)}")
 
     def handle_line(self, raw: bytes, transport: str, peer=None) -> None:
+        with self._lock:
+            self._handle_line(raw, transport, peer)
+
+    def _handle_line(self, raw: bytes, transport: str, peer=None) -> None:
         text = raw.decode("utf-8", errors="replace").strip()
         if not text:
             return

@@ -4,6 +4,8 @@ from __future__ import annotations
 import ipaddress
 import re
 
+from .poller import POLL_INTERVAL_CHOICES
+
 COMMAND_WHITELIST = {"set", "unset", "reset", "reboot", "log.test", "preset"}
 
 
@@ -15,6 +17,15 @@ def require_object(body):
     if not isinstance(body, dict):
         raise InputError("JSON body must be an object")
     return body
+
+
+def validate_poll_interval(body):
+    body = require_object(body)
+    value = body.get("poll_interval")
+    if isinstance(value, bool) or value not in POLL_INTERVAL_CHOICES:
+        choices = ", ".join(str(v) for v in POLL_INTERVAL_CHOICES)
+        raise InputError(f"poll_interval must be one of: {choices}")
+    return value
 
 
 def validate_device(body):
@@ -29,8 +40,8 @@ def validate_device(body):
     if len(body["host"]) > 255:
         raise InputError("host is too long")
     proto = body.get("proto", "udp")
-    if proto not in ("udp", "tcp"):
-        raise InputError("proto must be udp or tcp")
+    if proto not in ("udp", "tcp", "stream"):
+        raise InputError("proto must be stream, udp or tcp")
     event_host = body.get("event_host", "")
     if not isinstance(event_host, str):
         raise InputError("event_host must be an IPv4 address")

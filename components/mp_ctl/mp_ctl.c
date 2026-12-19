@@ -16,9 +16,11 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "lwip/ip4_addr.h"
@@ -42,13 +44,72 @@
 static const char *TAG = "mp_ctl";
 
 #define CTL_LINE_MAX   384
-#define CTL_REPLY_MAX  1536
+/* out includes a trailing NUL. Keeping the complete JSON envelope below the
+ * engine's UDP payload limit lets schema pagination roll back oversized items
+ * before transmission instead of emitting a truncated datagram. TCP shares
+ * the same bounded replies. */
+#define CTL_REPLY_MAX  MP_S419_UDP_TX_DATA_MAX
 #define CTL_UDP_QUEUE  4
 #define CTL_UDP_MAX    640
 /* 10 KiB: cred.* on_change runs sha512crypt (2 x 5000 rounds) synchronously
  * in this task; the wolfSSL call chain needs ~4 KiB on top of the exec
  * frame (6144 overflowed by ~224 B into the stack guard). */
 #define CTL_TASK_STACK 10240
+
+/* One authenticated event subscriber per device. Ordinary management TCP
+ * connections remain independent. The mutex also serialises logger-task and
+ * command-task writes, so a response and an event can never share a frame. */
+static SemaphoreHandle_t s_stream_lock;
+static mp_conn_t        *s_stream_conn;
+
+static int ctl_stream_send(const char *frame, size_t len)
+{
+    if (!s_stream_lock) {
+        return -1;
+    }
+    xSemaphoreTake(s_stream_lock, portMAX_DELAY);
+    mp_conn_t *conn = s_stream_conn;
+    int rc = conn ? mp_conn_send(conn, frame, len) : -1;
+    xSemaphoreGive(s_stream_lock);
+    return rc;
+}
+
+static bool ctl_stream_attach(mp_conn_t *conn)
+{
+    xSemaphoreTake(s_stream_lock, portMAX_DELAY);
+    bool ok = !s_stream_conn || s_stream_conn == conn;
+    if (ok) {
+        s_stream_conn = conn;
+    }
+    xSemaphoreGive(s_stream_lock);
+    return ok;
+}
+
+static void ctl_stream_detach(mp_conn_t *conn)
+{
+    if (!s_stream_lock) {
+        return;
+    }
+    xSemaphoreTake(s_stream_lock, portMAX_DELAY);
+    if (s_stream_conn == conn) {
+        s_stream_conn = NULL;
+    }
+    xSemaphoreGive(s_stream_lock);
+}
+
+static int ctl_tcp_reply(mp_conn_t *conn, const char *reply)
+{
+    if (!s_stream_lock) {
+        return -1;
+    }
+    xSemaphoreTake(s_stream_lock, portMAX_DELAY);
+    int rc = mp_conn_send(conn, reply, strlen(reply));
+    if (rc == 0) {
+        rc = mp_conn_send(conn, "\n", 1);
+    }
+    xSemaphoreGive(s_stream_lock);
+    return rc;
+}
 
 /* ------------------------------------------------------------ config keys */
 
@@ -272,6 +333,8 @@ static void cmd_status(jw_t *w)
     jw_int_field(w, "wolf_allocs", s.wolf_allocs);
     jw_int_field(w, "log_send_failed", s.log_send_failed);
     jw_int_field(w, "log_reconnects", s.log_reconnects);
+    jw_int_field(w, "log_unified", mp_cfg_bool("log.unified", true));
+    jw_int_field(w, "log_stream", s_stream_conn != NULL);
     jw_int_field(w, "task_count", s.task_count);
     jw_int_field(w, "cpu_pct_x10", s.cpu_pct_x10);
     jw_int_field(w, "cpu_mhz", s.cpu_mhz);
@@ -334,8 +397,27 @@ static char task_state_char(eTaskState state)
  * Offset pagination bounds the reply just like schema/personas. */
 static void cmd_tasks(jw_t *w, size_t offset)
 {
-    TaskStatus_t tasks[48];
-    UBaseType_t count = uxTaskGetSystemState(tasks, 48, NULL);
+    TaskStatus_t local[48];
+    TaskStatus_t *tasks = local;
+    UBaseType_t cap = sizeof(local) / sizeof(local[0]);
+    bool heap_alloc = false;
+    UBaseType_t total = uxTaskGetNumberOfTasks();
+    if (total + 16 > cap) {
+        UBaseType_t want = total + 16;
+        tasks = heap_caps_malloc((size_t)want * sizeof(*tasks),
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!tasks) {
+            tasks = heap_caps_malloc((size_t)want * sizeof(*tasks),
+                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+        if (!tasks) {
+            jw_raw(w, "{\"v\":1,\"error\":\"no memory\",\"items\":[],\"next\":0}");
+            return;
+        }
+        cap = want;
+        heap_alloc = true;
+    }
+    UBaseType_t count = uxTaskGetSystemState(tasks, cap, NULL);
     jw_raw(w, "{\"v\":1,\"items\":[");
     size_t next = 0;
     bool first = true;
@@ -366,6 +448,9 @@ static void cmd_tasks(jw_t *w, size_t offset)
             break;
         }
         first = false;
+    }
+    if (heap_alloc) {
+        heap_caps_free(tasks);
     }
     char tmp[32];
     snprintf(tmp, sizeof(tmp), "],\"next\":%u}", (unsigned)next);
@@ -625,12 +710,14 @@ static void cmd_services(jw_t *w, size_t offset)
 
 /* ------------------------------------------------------------- dispatcher */
 
-/* @return 0 ok, 1 reboot requested (reply already composed) */
-static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
+/* @return 0 ok, 1 reboot requested, 2 event stream attached. */
+static int ctl_exec(const char *line, char *out, size_t cap, const char *src,
+                    mp_conn_t *stream_conn)
 {
     long id = 0;
     const char *err = NULL;
     bool reboot = false;
+    bool stream = false;
     char result[CTL_REPLY_MAX - 160];
     result[0] = '\0';
 
@@ -718,6 +805,17 @@ static int ctl_exec(const char *line, char *out, size_t cap, const char *src)
     /* ---- dispatch ---- */
     if (strcmp(cmd, "ping") == 0) {
         snprintf(result, sizeof(result), "\"pong\"");
+    } else if (strcmp(cmd, "stream") == 0) {
+        if (!stream_conn) {
+            err = "stream requires TCP";
+        } else if (!mp_cfg_bool("log.unified", true)) {
+            err = "log.unified is disabled";
+        } else if (!ctl_stream_attach(stream_conn)) {
+            err = "event stream already active";
+        } else {
+            snprintf(result, sizeof(result), "\"ready\"");
+            stream = true;
+        }
     } else if (strcmp(cmd, "status") == 0) {
         jw_t rw = { .buf = result, .cap = sizeof(result), .ok = true };
         cmd_status(&rw);
@@ -889,7 +987,7 @@ reply:
         }
         jw_raw(&w2, "}");
     }
-    return reboot ? 1 : 0;
+    return reboot ? 1 : stream ? 2 : 0;
 }
 
 /* -------------------------------------------------------------- transports */
@@ -904,21 +1002,38 @@ static void ctl_tcp_conn(mp_conn_t *conn, const mp_session_t *sess, void *arg)
 
     char line[CTL_LINE_MAX];
     char out[CTL_REPLY_MAX];
+    bool streaming = false;
     for (;;) {
-        int n = mp_line_read(conn, line, sizeof(line), 300000, false,
-                             MP_LINE_ECHO_OFF);
+        int n = mp_line_read(conn, line, sizeof(line), streaming ? 1000 : 300000,
+                             false, MP_LINE_ECHO_OFF);
+        if (n == -2 && streaming) {
+            continue; /* events keep the connection useful without requests */
+        }
         if (n <= 0) {
             break;
         }
-        if (ctl_exec(line, out, sizeof(out), src) == 1) {
-            mp_conn_send(conn, out, strlen(out));
-            mp_conn_send(conn, "\n", 1);
+        int action = ctl_exec(line, out, sizeof(out), src, conn);
+        if (action == 2) {
+            streaming = true;
+        }
+        if (ctl_tcp_reply(conn, out) != 0) {
+            break;
+        }
+        if (action == 1) {
             vTaskDelay(pdMS_TO_TICKS(200));
             esp_restart();
         }
-        mp_conn_send(conn, out, strlen(out));
-        mp_conn_send(conn, "\n", 1);
+        if (action == 2) {
+            /* Kick the logger so a newly attached stream also starts draining
+             * any offline ring before the next honeypot/performance event. */
+            mp_evt_t e;
+            mp_evt_begin(&e, NULL, "system", "log.stream");
+            mp_evt_str(&e, "src", src);
+            mp_evt_bool(&e, "active", true);
+            mp_evt_send(&e);
+        }
     }
+    ctl_stream_detach(conn);
 }
 
 typedef struct {
@@ -964,7 +1079,7 @@ static void ctl_task(void *arg)
         mp_ip4_str(PP_HTONL(req.rip), ip, sizeof(ip));
         snprintf(src, sizeof(src), "udp:%s", ip);
 
-        if (ctl_exec(line, out, sizeof(out), src) == 1) {
+        if (ctl_exec(line, out, sizeof(out), src, NULL) == 1) {
             mp_s419_udp_send(req.lip, req.rip, req.lport, req.rport,
                           out, strlen(out));
             mp_s419_udp_send(req.lip, req.rip, req.lport, req.rport, "\n", 1);
@@ -1015,6 +1130,12 @@ esp_err_t mp_ctl_start(void)
 
     uint16_t port = (uint16_t)mp_cfg_u32("ctl.port", CONFIG_MICROPOT_CTL_PORT);
 
+    s_stream_lock = xSemaphoreCreateMutex();
+    if (!s_stream_lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    mp_log_set_sink(ctl_stream_send);
+
     mp_listener_cfg_t cfg = {
         .vaddr = mgmt.addr,
         .port = port,
@@ -1041,6 +1162,7 @@ esp_err_t mp_ctl_start(void)
     if (err != ESP_OK) {
         return err;
     }
-    ESP_LOGI(TAG, "management plane on %s:%u (UDP+TCP, HMAC-SHA256)", ip, port);
+    ESP_LOGI(TAG, "management+event stream on %s:%u (UDP/TCP ctl, HMAC-SHA256)",
+             ip, port);
     return ESP_OK;
 }

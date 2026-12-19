@@ -95,7 +95,7 @@ function AddDeviceDialog({ onClose }: { onClose: () => void }) {
       host: String(data.get("host") || "").trim(),
       event_host: String(data.get("event_host") || "").trim(),
       port: Number(data.get("port") || 55555),
-      proto: data.get("proto") === "tcp" ? "tcp" : "udp",
+      proto: String(data.get("proto") || "stream") as DeviceInput["proto"],
       psk: String(data.get("psk") || ""),
       logs: String(data.get("logs") || "").trim() || collector?.log_root || "logs",
     });
@@ -115,8 +115,8 @@ function AddDeviceDialog({ onClose }: { onClose: () => void }) {
         <label className="field"><span>管理地址</span><input name="host" required placeholder="192.168.1.15" inputMode="decimal" /></label>
         <label className="field field--port"><span>控制端口</span><input name="port" type="number" required min={1} max={65535} defaultValue={55555} /></label>
       </div>
-      <label className="field"><span>日志源 IP</span><input name="event_host" placeholder="192.168.1.100" inputMode="decimal" /><small>多设备采集时填写主设备地址，用于隔离日志</small></label>
-      <label className="field"><span>管理协议</span><select name="proto" defaultValue="udp"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      <label className="field"><span>连接模式</span><select name="proto" defaultValue="stream"><option value="stream">统一通道（管理 + 日志）</option><option value="tcp">旧版 TCP 管理</option><option value="udp">旧版 UDP 管理</option></select><small>统一通道只需此地址、端口和 PSK，日志由同一连接主动推送</small></label>
+      <label className="field"><span>旧版日志源 IP（可选）</span><input name="event_host" placeholder="192.168.1.100" inputMode="decimal" /><small>仅旧版独立采集的多设备归属需要；统一通道无需填写</small></label>
       <label className="field"><span>PSK 预共享密钥</span><input name="psk" type="password" required autoComplete="new-password" /></label>
       <label className="field"><span>日志目录</span><input name="logs" defaultValue={collector?.log_root || "logs"} /></label>
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -130,6 +130,6 @@ export function CollectorBadge() {
   if (!collector) return null;
   return <span className={`collector-badge ${collector.error ? "has-error" : ""}`}>
     <RadioTower size={15} aria-hidden="true" />
-    {collector.error ? "采集器异常" : collector.enabled ? `${collector.proto?.toUpperCase() || ""} 采集中`.trim() : "外部采集器"}
+    {collector.error ? "采集器异常" : collector.streaming ? "统一通道采集中" : collector.enabled ? `${collector.proto?.toUpperCase() || ""} 采集中`.trim() : "外部采集器"}
   </span>;
 }

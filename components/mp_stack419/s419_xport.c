@@ -81,7 +81,7 @@ static void conn_task(void *arg)
     a->conn->ops->release(a->conn);
     free(a);
     mp_xport_budget_give();
-    vTaskDeleteWithCaps(NULL);
+    mp_xport_task_exit();
 }
 
 /* Handshake complete (tcpip thread). Spawn the connection task, or reset

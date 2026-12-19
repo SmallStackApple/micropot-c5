@@ -11,7 +11,9 @@ extern "C" {
  *
  * Runs on its own dedicated vdev address (mgmt.ip) — never on a honeypot
  * persona. UDP + TCP control channel with HMAC-SHA256 request signing and
- * an optional source-IP ACL; to non-admin sources the control port reads
+ * an optional source-IP ACL. An authenticated TCP subscription multiplexes
+ * structured event frames with management responses on the same connection.
+ * To non-admin sources the control port reads
  * as filtered, everything else on the mgmt address reads closed.
  * ---------------------------------------------------------------------- */
 

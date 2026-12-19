@@ -7,8 +7,8 @@ import { App } from "../App";
 import { setToken } from "../lib/api";
 
 const device = { name: "lab-node", host: "192.0.2.10", port: 55555, proto: "udp", online: true, logs: "logs", status: { heap_free: 131072, uptime_s: 120, sessions_active: 2 }, last_seen: 100 };
-const state = { ok: true, now: 100, devices: [device], collector: { enabled: true, routed: 42, unmatched: 0, log_root: "logs" }, alerts: [] };
-let requests: Array<{ url: string; body: Record<string, string> | null }>;
+const state = { ok: true, now: 100, poll_interval: 2, devices: [device], collector: { enabled: true, routed: 42, unmatched: 0, log_root: "logs" }, alerts: [] };
+let requests: Array<{ url: string; body: Record<string, unknown> | null }>;
 let failKey = "";
 let authenticated = true;
 beforeEach(() => {
@@ -18,7 +18,8 @@ beforeEach(() => {
     requests.push({ url, body });
     if (!authenticated && new Headers(init?.headers).get("X-Token") !== "valid") return new Response(JSON.stringify({ ok: false, err: "unauthorized" }), { status: 401 });
     if (url === "/api/state") return Response.json(state);
-    if (url.endsWith("/cfg")) return Response.json({ ok: true, cfg: { "log.host": "192.0.2.1", "log.port": "9999", "perf.int_s": "30" } });
+    if (url.endsWith("/cfg")) return Response.json({ ok: true, cfg: { "log.host": "192.0.2.1", "log.port": "9999", "perf.int_ms": "30000" } });
+    if (url.endsWith("/perf")) return Response.json({ ok: true, perf: null, history: [], file: null });
     if (url.endsWith("/cmd") && body?.key === failKey) return new Response(JSON.stringify({ ok: false, err: "device rejected value" }), { status: 400 });
     if (url.includes("/logs")) return Response.json({ ok: true, files: ["micropot-20261218.jsonl"], file: "micropot-20261218.jsonl", events: [{ boot: 1, ts: 12000, seq: 1, proto: "ssh", evt: "auth_attempt", sip: "192.0.2.55", data: { user: "root" } }], offset: 100, size: 100, eof: true });
     return Response.json({ ok: true });
@@ -44,6 +45,25 @@ describe("operations console workflows", () => {
     await userEvent.type(screen.getByLabelText("PSK 预共享密钥"), "secret");
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "添加设备" }));
     await waitFor(() => expect(requests.some(r => r.url === "/api/devices" && r.body?.name === "new-node")).toBe(true));
+    const added = requests.find(r => r.url === "/api/devices" && r.body?.name === "new-node");
+    expect(added?.body?.proto).toBe("stream");
+    expect(added?.body?.event_host).toBe("");
+  });
+
+  it("changes the device and page refresh interval", async () => {
+    mount();
+    const interval = await screen.findByLabelText("状态刷新间隔");
+    expect(interval).toHaveValue("2");
+    await userEvent.selectOptions(interval, "1");
+    await waitFor(() => expect(requests.some(r => r.url === "/api/settings/poll" && r.body?.poll_interval === 1)).toBe(true));
+  });
+
+  it("changes the device performance report interval from the running centre", async () => {
+    mount("/devices/lab-node");
+    const interval = await screen.findByLabelText("性能回报间隔");
+    await waitFor(() => expect(interval).toHaveValue("30000"));
+    await userEvent.selectOptions(interval, "500");
+    await waitFor(() => expect(requests.some(r => r.url === "/api/dev/lab-node/cmd" && r.body?.cmd === "set" && r.body?.key === "perf.int_ms" && r.body?.value === "500")).toBe(true));
   });
 
   it("retains unsaved configuration when a later device write fails", async () => {

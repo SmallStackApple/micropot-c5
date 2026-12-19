@@ -24,8 +24,9 @@ aliases, while streaming structured JSON events to a PC collector.
 - Runtime configuration through NVS, a signed control channel or serial CLI
 - Per-persona recommended/minimal/full presets, service/identity overrides and
   independently selectable stack419 fingerprint profiles
-- UDP/TCP JSONL event collection and an integrated multi-device operations UI
-  with live health, performance history, per-device journals and management
+- One HMAC-authenticated TCP stream per device for management plus JSONL events,
+  with legacy UDP/TCP collection and an integrated multi-device operations UI
+  with live health, performance history and per-device journals
 - Host unit tests and hardware-oriented fingerprint/golden regression tools
 
 ## Documentation
@@ -62,7 +63,9 @@ aliases, while streaming structured JSON events to a PC collector.
                                             |
                                       ESP32-C5 WiFi / W5500
 
- services --> mp_log event bus --UDP/TCP--> micropot_web.py / log_collector.py
+ services --> mp_log event bus --authenticated TCP--> micropot_web.py
+                              (management replies share the same connection)
+ Legacy: mp_log --UDP/TCP--> log_collector.py (log.unified=false)
 ```
 
 Most protocol services run on `mp_xport` and contain no vendor response data;
@@ -99,8 +102,10 @@ idf.py menuconfig
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-Set at least the network interface, WiFi credentials when used, collector address and primary persona under
-*MicroPot-C5 honeypot*. On Windows, replace the serial device with the board's
+Set at least the network interface, WiFi credentials when used, management
+address/PSK and primary persona under *MicroPot-C5 honeypot*. A separate
+collector address is needed only for legacy `log.unified=false` mode. On
+Windows, replace the serial device with the board's
 COM port, for example `idf.py -p COM5 flash monitor`.
 
 wolfSSL is pinned as a Git submodule at `third_party/wolfssl`; wolfSSH remains
@@ -139,21 +144,26 @@ required by ESP-IDF 6.1 rather than built into `esp_eth` itself.
 
 ## Quick start
 
-1. Start the integrated collector and operations console on a PC attached to
-   the same isolated LAN (edit the device addresses and PSKs first):
+1. Start the integrated operations console on a PC attached to the same
+   isolated LAN (edit the device addresses and PSKs first). The example registry
+   uses `proto=stream`, so management and logs share each device's control port:
 
    ```sh
     cp tools/devices.example.json tools/devices.json
     python3 -m pip install -r tools/requirements-web.txt
     npm --prefix web ci
     npm --prefix web run build
-    python3 tools/micropot_web.py
+    python3 tools/micropot_web.py --no-collector
    ```
 
    On Windows, use `copy` and `python`. This starts the web UI on
-   `127.0.0.1:8080` and UDP/TCP collection on port 9999. For capture-only use,
-   `python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both`
-   remains available.
+   `127.0.0.1:8080`; `--no-collector` suppresses the unused legacy port-9999
+   listener but retains unified JSONL journaling. Device status refreshes every
+   2 seconds by default; use the top-bar selector for 1, 2, 5 or 10 seconds. The
+   startup default can be set with `--poll-interval 5` or `MICROPOT_POLL_INTERVAL`.
+   Old firmware always uses the legacy collector. For capture-only use with new
+   firmware, set `log.unified=false` and run
+   `python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both`.
 
 2. Configure and flash the firmware. The serial log reports the primary IP:
 

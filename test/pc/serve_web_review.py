@@ -33,7 +33,7 @@ def main():
             "lnx.s1": "", "lnx.s1.port": "0", "cam.host": "lab-camera",
             "u1.enable": "false", "u1.id": "custom-1", "u1.brand": "linux_419",
             "log.host": "192.0.2.2", "log.port": "9999", "log.tcp": "true",
-            "log.console": "false", "perf.int_s": "30", "perf.temp_warn_c": "75",
+            "log.console": "false", "perf.int_ms": "30000", "perf.temp_warn_c": "75",
             "net.default": "wifi", "net.wifi_on": "true", "net.eth_on": "false",
             "wifi.ssid": "", "wifi.pass": "***", "ctl.psk": "***",
         }

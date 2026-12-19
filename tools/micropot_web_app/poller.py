@@ -5,7 +5,8 @@ import asyncio
 
 from micropot_proto import CtlError
 
-POLL_INTERVAL = 5.0
+POLL_INTERVAL = 2.0
+POLL_INTERVAL_CHOICES = (1, 2, 5, 10)
 MAX_PAGES = 1024
 MAX_ITEMS = 10000
 
@@ -97,6 +98,14 @@ class PollerManager:
         self._tasks = {}
         self._supervisor = None
         self._stopping = None
+
+    def set_interval(self, interval):
+        """Apply a UI/API change now instead of waiting out the old delay."""
+        self.interval = interval
+        if self._stopping is not None:
+            for task in self._tasks.values():
+                task.cancel()
+            self._reconcile()
 
     async def start(self):
         if self._supervisor and not self._supervisor.done():

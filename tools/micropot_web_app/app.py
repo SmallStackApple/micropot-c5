@@ -24,7 +24,7 @@ from .journals import (
     read_log,
 )
 from .poller import POLL_INTERVAL, PollerManager, current_log_stats, device_items, device_schema
-from .schemas import InputError, validate_command, validate_device
+from .schemas import InputError, validate_command, validate_device, validate_poll_interval
 from .store import DeviceStore
 
 MAX_BODY_BYTES = 64 * 1024
@@ -296,16 +296,18 @@ def create_app(
         collector_stop = None
         try:
             if settings.background:
-                await pollers.start()
-                started_pollers = True
+                # The JSONL sink is needed for unified streams even when the
+                # legacy UDP/TCP listener is disabled with --no-collector.
+                collector_instance = Collector(
+                    collector_settings.log_dir, quiet=True, on_event=store.ingest,
+                )
+                store.set_stream_sink(collector_instance.handle_line)
+                if store.has_streams():
+                    store.enable_streaming()
                 if collector_settings.enabled:
                     store.enable_collection(
                         collector_settings.host, collector_settings.port,
                         collector_settings.proto,
-                    )
-                    collector_instance = Collector(
-                        collector_settings.log_dir, quiet=True,
-                        on_event=store.ingest,
                     )
                     collector_stop = asyncio.Event()
                     ready = __import__("threading").Event()
@@ -316,7 +318,6 @@ def create_app(
                         ),
                         name="micropot-collector",
                     )
-                    app.state.collector = collector_instance
                     app.state.collector_task = collector_task
                     app.state.collector_stop = collector_stop
                     try:
@@ -327,6 +328,9 @@ def create_app(
                         raise RuntimeError(
                             "collector error: " + store.collector["error"],
                         )
+                app.state.collector = collector_instance
+                await pollers.start()
+                started_pollers = True
             yield
         finally:
             if started_pollers:
@@ -339,9 +343,11 @@ def create_app(
                 except (asyncio.TimeoutError, asyncio.CancelledError):
                     collector_task.cancel()
                     await asyncio.gather(collector_task, return_exceptions=True)
+            # Stop every stream reader before closing its collector/journals;
+            # close() also wakes requests still running in cancelled to_threads.
+            store.close()
             if collector_instance is not None:
                 collector_instance.close()
-            store.close()
 
     app = FastAPI(
         title="MicroPot operations API", version="1.0.0",
@@ -372,8 +378,17 @@ def create_app(
         return error_response(exc.detail, exc.status_code)
 
     @router.get("/state")
-    async def state(store=Depends(get_store)):
-        return {"ok": True, **store.state()}
+    async def state(request: Request, store=Depends(get_store)):
+        return {
+            "ok": True, **store.state(),
+            "poll_interval": request.app.state.poller.interval,
+        }
+
+    @router.post("/settings/poll")
+    async def set_poll_interval(request: Request):
+        interval = validate_poll_interval(await parse_body(request))
+        request.app.state.poller.set_interval(interval)
+        return {"ok": True, "poll_interval": interval}
 
     @router.get("/openapi.json", include_in_schema=False)
     async def openapi():

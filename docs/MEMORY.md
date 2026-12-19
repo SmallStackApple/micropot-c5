@@ -61,14 +61,18 @@ run-time statistics (`build`, ESP32-C5, local sdkconfig):
 | Runtime configuration slots | 640 × ~156 B ≈ 98 KB, one-time | **PSRAM** | `mp_cfg` allocator installed by `mp_cfg_init`; internal-RAM fallback only if PSRAM allocation fails |
 | lwIP connection task stack | 5 KB × sessions | **PSRAM** | `xTaskCreateWithCaps`, freed with `vTaskDeleteWithCaps`; includes the larger event-builder temporary |
 | s419 connection task stack | 16 KB × sessions | **PSRAM** | `S419_CONN_TASK_STACK`; sized for wolfSSL RSA hardware-modexp call frames |
+| config NVS worker stack | 4 KB | HP SRAM | `mp_cfg_esp.c` serialises all NVS load/save/erase work away from PSRAM-stack connection tasks |
 | accept-loop task stack | 4 KB × listener | **PSRAM** | lwIP backend |
 | UDP listener task stack | 4 KB × listener | **PSRAM** | future UDP application services |
 | event queue | 24 × `sizeof(mp_evt_t)` ≈ 33 KB | **PSRAM** | `xQueueCreateWithCaps`, bounded drop-on-full; 1280 B data payload keeps the full performance snapshot intact |
 | performance task stack | 5 KB | HP SRAM | periodic snapshot plus a nested alert event, CPU sampling and alert edges |
+| main startup task stack | 8 KB | HP SRAM | nested startup, configuration and NVS calls; released when `app_main` returns |
 | serial console task stack | 5 KB | HP SRAM | includes the larger event-builder temporary |
 | s419 RX/TX rings | 4 KB + 16 KB per TCB | **PSRAM** (fallback HP) | allocated at SYN, freed early — see below |
 | wolfSSH KEX + channel | several KiB per in-flight KEX | **PSRAM for ≥2 KB**, else HP | `XMALLOC_USER` override, see below |
-| logger task stack | 8 KB | HP SRAM | does NVS + sockets, deliberately internal; sized for the larger event and ring-replay line buffers |
+| logger task stack | 8 KB | HP SRAM | sockets and SPIFFS calls, deliberately internal; event/ring line buffers use static single-task storage instead of the stack |
+| logger event/ring line buffers | ~5.8 KB, fixed | HP SRAM (`.bss`) | one event line plus replay input/tagged lines and a 512-byte ring read chunk; only the logger task accesses them |
+| PSRAM-task reaper | 3 KB | HP SRAM | `mp_reap` in `mp_xport.c`; deletes finished `xTaskCreateWithCaps` connection tasks from another context and frees their PSRAM stack/TCB immediately |
 
 ## Runtime resource budgets
 
@@ -88,10 +92,19 @@ of the 8 MiB PSRAM. Configuration keys are listed in
 
 ## Policy
 
-- **Connection stacks live in PSRAM** (`xTaskCreateWithCaps`): the
-  connection/accept/UDP tasks never touch flash, so the cache-disable
-  window is not a hazard. The logger task deliberately stays on HP SRAM
-  because it commits the NVS boot counter.
+- **Connection stacks live in PSRAM** (`xTaskCreateWithCaps`). They must
+  never call flash/NVS APIs directly because flash operations disable the
+  cache; `mp_cfg` therefore routes every NVS load/save/erase through its
+  dedicated HP-SRAM worker task, and the logger task stays on HP SRAM for
+  its NVS boot counter and SPIFFS ring writes. Connection tasks exit through
+  the persistent `mp_reap` worker (`mp_xport_task_exit()`), which deletes
+  them from another task context and frees their PSRAM stack/TCB
+  synchronously. Do not use `vTaskDeleteWithCaps(NULL)` here: it creates an
+  HP-SRAM cleanup task per connection and calls `abort()` if that task cannot
+  be allocated, which turned connection churn plus heap pressure into panic
+  resets. The logger's SPIFFS ring uses VFS file descriptors rather than
+  stdio `FILE` streams, because `fopen()` lazily allocates a picolibc lock
+  and also aborts on low-memory failures.
 - **wolfSSH allocations are PSRAM-aware.** On ESP-IDF the vendored wolfSSL
   defaults `XMALLOC` to `pvPortMalloc()` (internal only). The sshd component
   defines `XMALLOC_USER` for the wolfSSL/wolfSSH targets and provides

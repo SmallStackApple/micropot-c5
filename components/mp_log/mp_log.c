@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "esp_spiffs.h"
@@ -42,6 +43,7 @@ static int           s_sock = -1;
 static bool          s_use_tcp;
 static bool          s_tcp_connected;
 static struct sockaddr_in s_dest;
+static mp_log_sink_t   s_sink;
 static uint32_t      s_seq;
 static uint32_t      s_boot;
 static char          s_persona[MP_LOG_PERSONA_MAX] = "unknown";
@@ -74,7 +76,10 @@ static const mp_cfg_key_t s_cfg_keys[] = {
       .group = "logging", .description = "Collector port", .unit = "port" },
     { .key = "log.tcp", .type = MP_CFG_T_BOOL,
       .dflt = { .u.b = MP_CFG_DEFAULT_TCP }, .needs_reboot = true,
-      .group = "logging", .description = "Use reliable TCP collection" },
+      .group = "logging", .description = "Use reliable TCP collection (legacy mode)" },
+    { .key = "log.unified", .type = MP_CFG_T_BOOL,
+      .dflt = { .u.b = true }, .group = "logging",
+      .description = "Send events on the authenticated management stream" },
     { .key = "log.console", .type = MP_CFG_T_BOOL,
       .dflt = { .u.b = MP_CFG_DEFAULT_CONSOLE }, .group = "logging",
       .description = "Echo events to serial (blocks under load)", .dangerous = true },
@@ -177,6 +182,14 @@ static bool transport_send_failed(void)
 
 static bool transport_send(const char *buf, size_t len)
 {
+    if (mp_cfg_bool("log.unified", true)) {
+        /* No subscriber is an ordinary offline state: preserve the frame in
+         * the ring exactly as a legacy TCP connect/send failure would. */
+        if (!s_sink || s_sink(buf, len) != 0) {
+            return transport_send_failed();
+        }
+        return true;
+    }
     if (s_sock < 0) {
         transport_open();
         if (s_sock < 0) {
@@ -230,10 +243,23 @@ static bool transport_send(const char *buf, size_t len)
 #define MP_LOG_RING_B          "/spiffs/logring.b"
 #define MP_LOG_RING_SLOT_BYTES (128 * 1024)
 #define MP_LOG_RING_DRAIN_MAX  16 /* lines drained per shipped event */
+#define MP_LOG_RING_RBUF       512
+/* Keep SPIFFS/DMA buffers away from the last few KiB of internal SRAM. */
+#define MP_LOG_RING_MIN_HEAP   4096
+#define MP_LOG_RING_RETRY_US   1000000
 
-static bool  s_ring_mounted;
-static FILE *s_ring_w;
-static FILE *s_ring_r;
+static bool    s_ring_mounted;
+static bool    s_ring_has_spill;
+static int     s_ring_wfd = -1;
+static int     s_ring_rfd = -1;
+static long    s_ring_wsize;
+static int64_t s_ring_open_retry_us;
+static char    s_ring_rb[MP_LOG_RING_RBUF];
+static size_t  s_ring_rb_len;
+static size_t  s_ring_rline_len;
+static bool    s_ring_rdiscard;
+static char    s_ring_line[MP_LOG_LINE_MAX];
+static char    s_ring_tagged[MP_LOG_LINE_MAX + 24];
 
 static void ring_mount(void)
 {
@@ -257,7 +283,30 @@ static void ring_mount(void)
     struct stat sa, sb;
     long na = stat(MP_LOG_RING_A, &sa) == 0 ? (long)sa.st_size : -1;
     long nb = stat(MP_LOG_RING_B, &sb) == 0 ? (long)sb.st_size : -1;
+    s_ring_has_spill = na >= 0 || nb >= 0;
     ESP_LOGI(TAG, "log ring mounted (A=%ld B=%ld bytes)", na, nb);
+}
+
+/* Use VFS file descriptors, not stdio FILE streams: fopen() lazily creates
+ * a picolibc recursive-lock mutex and aborts() on allocation failure, which
+ * turns low internal heap during an event storm into a panic reset. */
+static void ring_writer_close(void)
+{
+    if (s_ring_wfd >= 0) {
+        close(s_ring_wfd);
+        s_ring_wfd = -1;
+    }
+}
+
+static void ring_reader_reset(void)
+{
+    if (s_ring_rfd >= 0) {
+        close(s_ring_rfd);
+        s_ring_rfd = -1;
+    }
+    s_ring_rb_len = 0;
+    s_ring_rline_len = 0;
+    s_ring_rdiscard = false;
 }
 
 static void ring_write(const char *line)
@@ -265,77 +314,168 @@ static void ring_write(const char *line)
     if (!s_ring_mounted) {
         return;
     }
-    if (!s_ring_w) {
-        s_ring_w = fopen(MP_LOG_RING_A, "a");
-        if (!s_ring_w) {
+    if (s_ring_wfd < 0) {
+        int64_t now = esp_timer_get_time();
+        if (now < s_ring_open_retry_us) {
             return;
         }
-    }
-    fputs(line, s_ring_w);
-    fflush(s_ring_w); /* power-loss friendliness beats metadata churn here */
-    if (ftell(s_ring_w) >= MP_LOG_RING_SLOT_BYTES) {
-        fclose(s_ring_w);
-        s_ring_w = NULL;
-        if (s_ring_r) { /* rotation discards the undrained remainder of B */
-            fclose(s_ring_r);
-            s_ring_r = NULL;
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+            MP_LOG_RING_MIN_HEAP) {
+            s_ring_open_retry_us = now + MP_LOG_RING_RETRY_US;
+            return;
         }
+        int fd = open(MP_LOG_RING_A, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd < 0) {
+            s_ring_open_retry_us = now + MP_LOG_RING_RETRY_US;
+            return;
+        }
+        struct stat st;
+        s_ring_wsize = stat(MP_LOG_RING_A, &st) == 0 ? (long)st.st_size : 0;
+        s_ring_wfd = fd;
+    }
+    size_t left = strlen(line);
+    const char *p = line;
+    while (left) {
+        ssize_t n = write(s_ring_wfd, p, left);
+        if (n <= 0) {
+            ring_writer_close();
+            return;
+        }
+        p += n;
+        left -= (size_t)n;
+        s_ring_wsize += (long)n;
+        s_ring_has_spill = true;
+    }
+    if (s_ring_wsize >= MP_LOG_RING_SLOT_BYTES) {
+        ring_writer_close();
+        /* rotation discards the undrained remainder of B */
+        ring_reader_reset();
         remove(MP_LOG_RING_B);
         rename(MP_LOG_RING_A, MP_LOG_RING_B);
+        s_ring_wsize = 0;
+        s_ring_has_spill = true;
     }
+}
+
+static bool ring_send_line(void)
+{
+    s_ring_line[s_ring_rline_len] = '\0';
+    /* Tag replays right after the opening '{' and keep the newline framing;
+     * stream consumers split frames on '\n'. */
+    if (s_ring_line[0] == '{') {
+        snprintf(s_ring_tagged, sizeof(s_ring_tagged),
+                 "{\"replay\":true,%s\n", s_ring_line + 1);
+    } else {
+        snprintf(s_ring_tagged, sizeof(s_ring_tagged), "%s\n", s_ring_line);
+    }
+    s_ring_rline_len = 0;
+    return transport_send(s_ring_tagged, strlen(s_ring_tagged));
 }
 
 /* Send up to MP_LOG_RING_DRAIN_MAX backlog lines; stops at the first
  * transport failure, keeping the read position for the next round. */
 static void ring_drain(void)
 {
-    if (!s_ring_mounted) {
+    if (!s_ring_mounted || !s_ring_has_spill) {
         return;
     }
-    if (!s_ring_r) {
+    if (s_ring_rfd < 0) {
         if (access(MP_LOG_RING_B, F_OK) != 0) {
             /* B absent: promote the current write slot so spills from THIS
              * boot are drainable too — otherwise anything under the 128 KiB
              * overflow threshold stays stuck in A until a reboot. */
             if (access(MP_LOG_RING_A, F_OK) != 0) {
-                if (s_ring_w) {
-                    fclose(s_ring_w);
-                    s_ring_w = NULL;
-                }
-                rename(MP_LOG_RING_A, MP_LOG_RING_B);
-            } else {
+                s_ring_has_spill = false;
+                return;
+            }
+            if (s_ring_wfd >= 0) {
+                ring_writer_close();
+                s_ring_wsize = 0;
+            }
+            if (rename(MP_LOG_RING_A, MP_LOG_RING_B) != 0) {
                 return;
             }
         }
-        s_ring_r = fopen(MP_LOG_RING_B, "r");
-        if (!s_ring_r) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) <
+            MP_LOG_RING_MIN_HEAP) {
             return;
         }
+        int fd = open(MP_LOG_RING_B, O_RDONLY);
+        if (fd < 0) {
+            return;
+        }
+        s_ring_rfd = fd;
+        s_ring_rb_len = 0;
+        s_ring_rline_len = 0;
+        s_ring_rdiscard = false;
     }
-    char line[MP_LOG_LINE_MAX];
-    for (int i = 0; i < MP_LOG_RING_DRAIN_MAX; i++) {
-        if (!fgets(line, sizeof(line), s_ring_r)) {
-            fclose(s_ring_r);
-            s_ring_r = NULL;
+    /* Only the logger task calls ring_drain(). Keep the large replay
+     * buffers out of its stack: logger_task + ship + ring_drain otherwise
+     * consume the entire 8 KiB allocation before entering VFS or lwIP. */
+    int sent = 0;
+    while (sent < MP_LOG_RING_DRAIN_MAX) {
+        char *nl = s_ring_rb_len ? memchr(s_ring_rb, '\n', s_ring_rb_len)
+                                 : NULL;
+        if (nl) {
+            size_t chunk = (size_t)(nl - s_ring_rb);
+            size_t used = chunk + 1;
+            bool complete = false;
+            if (!s_ring_rdiscard) {
+                size_t room = sizeof(s_ring_line) - 1 - s_ring_rline_len;
+                size_t copy = chunk < room ? chunk : room;
+                memcpy(s_ring_line + s_ring_rline_len, s_ring_rb, copy);
+                s_ring_rline_len += copy;
+                complete = copy == chunk;
+            }
+            if (used < s_ring_rb_len) {
+                memmove(s_ring_rb, s_ring_rb + used, s_ring_rb_len - used);
+            }
+            s_ring_rb_len -= used;
+            bool discarded = s_ring_rdiscard;
+            s_ring_rdiscard = false;
+            if (complete && !discarded) {
+                if (!ring_send_line()) {
+                    return;
+                }
+                sent++;
+            } else {
+                s_ring_rline_len = 0;
+            }
+            continue;
+        }
+        if (!s_ring_rdiscard && s_ring_rb_len) {
+            size_t room = sizeof(s_ring_line) - 1 - s_ring_rline_len;
+            size_t copy = s_ring_rb_len < room ? s_ring_rb_len : room;
+            memcpy(s_ring_line + s_ring_rline_len, s_ring_rb, copy);
+            s_ring_rline_len += copy;
+            if (copy < s_ring_rb_len ||
+                s_ring_rline_len >= sizeof(s_ring_line) - 1) {
+                s_ring_rdiscard = true;
+            }
+        }
+        s_ring_rb_len = 0;
+        ssize_t n = read(s_ring_rfd, s_ring_rb, sizeof(s_ring_rb));
+        if (n <= 0) {
+            if (s_ring_rline_len && !s_ring_rdiscard) {
+                if (!ring_send_line()) {
+                    return;
+                }
+            }
+            ring_reader_reset();
             remove(MP_LOG_RING_B);
             /* promote whatever accumulated in A while draining */
-            if (s_ring_w) {
-                fclose(s_ring_w);
-                s_ring_w = NULL;
+            if (s_ring_wfd >= 0) {
+                ring_writer_close();
+                s_ring_wsize = 0;
             }
-            rename(MP_LOG_RING_A, MP_LOG_RING_B);
+            if (access(MP_LOG_RING_A, F_OK) == 0) {
+                rename(MP_LOG_RING_A, MP_LOG_RING_B);
+            } else {
+                s_ring_has_spill = false;
+            }
             return;
         }
-        /* tag replays: insert right after the opening '{' */
-        char tagged[MP_LOG_LINE_MAX + 16];
-        if (line[0] == '{') {
-            snprintf(tagged, sizeof(tagged), "{\"replay\":true,%s", line + 1);
-        } else {
-            snprintf(tagged, sizeof(tagged), "%s", line);
-        }
-        if (!transport_send(tagged, strlen(tagged))) {
-            return;
-        }
+        s_ring_rb_len = (size_t)n;
     }
 }
 
@@ -399,7 +539,10 @@ static void logger_task(void *arg)
 {
     (void)arg;
     mp_evt_t m;
-    char     line[MP_LOG_LINE_MAX];
+    /* This task is the sole ship() caller; static storage avoids holding the
+     * line buffer on the stack across transport and ring-replay calls. */
+    static char line[MP_LOG_LINE_MAX];
+    TickType_t last_yield = xTaskGetTickCount();
     for (;;) {
         if (xQueueReceive(s_queue, &m, portMAX_DELAY) != pdTRUE) {
             continue;
@@ -416,6 +559,14 @@ static void logger_task(void *arg)
             mp_evt_int(&d, "count", (long long)dropped);
             d.ts_ms = esp_timer_get_time() / 1000;
             ship(&d, ++s_seq, line, sizeof(line));
+        }
+        /* A sustained event burst must not keep this priority-5 task ready
+         * for seconds at a time: starve IDLE and the task watchdog trips.
+         * Briefly yield after ~50 ms of continuous logging. */
+        TickType_t now = xTaskGetTickCount();
+        if ((TickType_t)(now - last_yield) >= pdMS_TO_TICKS(50)) {
+            last_yield = now;
+            vTaskDelay(1);
         }
     }
 }
@@ -470,8 +621,9 @@ esp_err_t mp_log_init(void)
     memset(&s_dest, 0, sizeof(s_dest));
     s_dest.sin_family = AF_INET;
     s_dest.sin_port = htons((uint16_t)mp_cfg_u32("log.port", CONFIG_MICROPOT_LOG_PORT));
-    if (inet_pton(AF_INET, host, &s_dest.sin_addr) != 1) {
-        ESP_LOGE(TAG, "invalid log host '%s'", host);
+    if (!mp_cfg_bool("log.unified", true) &&
+        inet_pton(AF_INET, host, &s_dest.sin_addr) != 1) {
+        ESP_LOGE(TAG, "invalid legacy log host '%s'", host);
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -495,10 +647,21 @@ esp_err_t mp_log_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "logger ready -> %s:%u over %s (boot #%u)",
-             host, (unsigned)mp_cfg_u32("log.port", CONFIG_MICROPOT_LOG_PORT),
-             s_use_tcp ? "TCP" : "UDP", (unsigned)s_boot);
+    if (mp_cfg_bool("log.unified", true)) {
+        ESP_LOGI(TAG, "logger ready -> authenticated management stream (boot #%u)",
+                 (unsigned)s_boot);
+    } else {
+        ESP_LOGI(TAG, "logger ready -> %s:%u over %s (boot #%u)",
+                 host, (unsigned)mp_cfg_u32("log.port", CONFIG_MICROPOT_LOG_PORT),
+                 s_use_tcp ? "TCP" : "UDP", (unsigned)s_boot);
+    }
     return ESP_OK;
+}
+
+void mp_log_set_sink(mp_log_sink_t sink)
+{
+    /* Installed once by mp_ctl_start(); the logger task reads it afterwards. */
+    s_sink = sink;
 }
 
 void mp_log_set_persona(const char *persona_id)

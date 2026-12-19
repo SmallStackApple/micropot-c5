@@ -86,7 +86,9 @@ python3 -m unittest discover -s test/pc -v
 ```
 
 The suite covers device journal isolation, environment PSK references,
-collector startup/shutdown, independent polling, authenticated APIs,
+collector startup/shutdown, independent polling, unified stream authentication,
+TCP split/coalesced framing, response/event demultiplexing, reconnect and
+per-device stream attribution, authenticated APIs,
 command validation, bounded request bodies, log cursors/partial lines,
 JSONL/CSV exports and SPA routes. A separate syntax check is available:
 
@@ -94,8 +96,9 @@ JSONL/CSV exports and SPA routes. A separate syntax check is available:
 python3 -m compileall -q tools
 ```
 
-On Windows use `python` instead of `python3`. This checks syntax only; signed
-control-channel and collector behaviour still need integration testing.
+On Windows use `python` instead of `python3`. Loopback tests exercise the PC
+protocol; signed control-channel, ring replay and collector behaviour on real
+firmware still need hardware integration testing.
 
 ## React operations console
 
@@ -170,6 +173,23 @@ Use IDF Monitor, PuTTY and a VS Code serial terminal on the device:
 Host tests do not validate terminal compatibility, UART/USB timing, task
 stack headroom or on-device behaviour under sustained logging. Record
 these hardware results separately.
+
+## Unified management/event channel
+
+1. Flash the new firmware, register `proto=stream`, and start the web service
+   with `--no-collector`. Confirm management reads work, `log_unified=1`, and
+   `log_stream=1` without a listener on port 9999.
+2. Send `log.test` while status polling and a paged schema read are active.
+   Confirm each response matches its request and only the event enters both the
+   combined journal and that device's journal.
+3. Stop the web service, generate events, then restart it. Confirm the new
+   `log.stream` event appears and offline events return with `replay:true`.
+4. Try a wrong PSK and confirm the subscription fails without writing events.
+   With two registered nodes, confirm events follow their connections rather
+   than `event_host` or event-controlled `sip` fields.
+5. Set `log.unified=false` and verify subscription fails explicitly. Configure
+   legacy log targets and confirm old UDP/TCP management and collection still
+   work, then restore `log.unified=true` for the unified tests.
 
 ## W5500 and dual-interface validation
 
@@ -311,7 +331,7 @@ connections, SSH pre-authentication floods and connection-churn tests. Watch:
 - unexpected task-watchdog resets or collector-induced stalls; inspect
   `micropotctl.py ... tasks` runtime and stack watermarks after the run
 
-For alert verification, temporarily set `perf.int_s=5`, then raise
+For alert verification, temporarily set `perf.int_ms=5000`, then raise
 `perf.heap_kb`/`perf.psram_kb` above the corresponding minimum watermark and
 lower `perf.temp_warn_c` below the current temperature. Each should emit one
 `system.alert` edge; restoring a normal threshold re-arms the temperature

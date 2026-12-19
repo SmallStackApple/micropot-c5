@@ -13,6 +13,9 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # Allow PSRAM task stacks (xTaskCreateWithCaps). The connection/accept tasks
 # never touch flash, so a PSRAM stack is safe; see docs/MEMORY.md.
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# app_main has a 1.9 KiB frame and calls mp_ctl_start (1.5 KiB), followed by
+# nested config/NVS calls. The stack is released when app_main returns.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # Whole-system CPU% in system.perf and per-task runtime/stack watermarks in
 # `mp_ctl tasks`. ESP-IDF's esp_timer timebase avoids a separate timer ISR.
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

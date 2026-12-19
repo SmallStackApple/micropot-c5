@@ -34,7 +34,8 @@ mp_telnet mp_http_ui mp_ssh_banner mp_apache mp_ssh_server mp_ftpd
    mp_stack419: Linux 4.19 wire behaviour (raw-PCB TCP/IP)
        ^
        |
-   mp_log: generic event bus --UDP/TCP--> micropot_web.py / log_collector.py
+   mp_log: generic event bus --signed TCP stream--> micropot_web.py
+                (legacy UDP/TCP --> log_collector.py when log.unified=false)
 ```
 
 Two invariants keep the system extensible:
@@ -53,8 +54,8 @@ Two invariants keep the system extensible:
 | `components/mp_core` | service registry with canonical legacy bindings plus four identity-independent release slots per persona, versioned behavior catalog, `mp_xport` transport abstraction + lwIP backend, global session budget, built-in presets plus four runtime persona slots, persona overlays, brand/wire registries, virtual devices, alias input diversion and UDP listener |
 | `components/mp_stack419` | Linux 4.19 TCP/IP behaviour engine: raw-PCB intercept, per-persona parameters, per-vdev ISN/IP-ID state, mini TCP session machine, `s419` xport backend |
 | `components/mp_cfg` | typed/validated runtime configuration, self-describing schema metadata and NVS persistence |
-| `components/mp_ctl` / `mp_cli` | signed remote control channel and local serial rescue CLI |
-| `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, UDP/TCP transport, NVS boot counter |
+| `components/mp_ctl` / `mp_cli` | signed remote control channel, authenticated TCP event multiplexing and local serial rescue CLI |
+| `components/mp_log` | generic event bus: builder (`mp_evt`), FreeRTOS queue, management-stream sink or legacy UDP/TCP transport, NVS boot counter |
 | `components/mp_perf` | shared memory/network/CPU/task snapshot, serial health line and structured runtime history/alert events; `mp_ctl status` and `system.perf` use the same sampler, with on-demand per-task details in `mp_ctl tasks` |
 | `components/mp_net` | WiFi STA and/or W5500 Ethernet, per-interface state, default-route/scope selection, static IP, MAC/hostname spoofing |
 | `components/mp_linekit` | line reader (echo/backspace/IAC), send helpers, canned-command lookup |
@@ -89,11 +90,15 @@ one Uvicorn process using `tools/micropot_web_app`:
   requests run in worker threads; commands to the same device are serialized.
   Polling retains the last good snapshot and marks offline after two failures.
   Task details and paginated configuration are requested on demand.
+- `stream.py` owns one authenticated persistent connection per `stream` device.
+  Its sole reader dispatches responses by request ID and event frames by `evt`;
+  sends are serialized and disconnects fail all pending waiters before reconnect.
 - `journals.py` bounds JSONL/performance reads, advances byte cursors only over
   complete lines and streams exports. The embedded collector retains combined
   journals and routes device copies by the registered event source IP.
 
-The browser queries cached state every five seconds and performs explicit
+The browser queries cached state at the configurable 1/2/5/10-second interval
+(default two seconds) and performs explicit
 management operations through `/api/dev/<name>`. Configuration writes are
 sequential and retain failed/unattempted edits after partial success. Logs use
 incremental byte cursors and a 2,000-event client window. Chart code loads only
@@ -116,7 +121,7 @@ current exception: it uses `esp_http_server` and is primary-IP-only. Two
 `mp_xport` backends exist:
 
 - **`lwip`** (default): BSD sockets on lwIP. Used by the vendor brands and
-  the logger's own collector traffic.
+  the logger's legacy collector traffic when `log.unified=false`.
 - **`s419`**: the Linux-4.19 wire engine. Used by the `linux-419` persona so
   that nmap `-O` sees a genuine 4.19 fingerprint.
 
@@ -132,6 +137,13 @@ of which stack carries the connection. Excess connections are accepted and
 closed immediately and reported as `svc.overload`.
 
 ## Event model
+
+By default `mp_ctl` installs an authenticated stream sink in `mp_log`. The sink
+runs in the logger task and a mutex serializes its writes with management
+responses on the same `mp_conn_t`. No subscriber or a failed send enters the
+existing offline ring; a successful `stream` subscription emits `log.stream`
+and starts replay. Legacy `log.unified=false` bypasses this sink and retains the
+original UDP/TCP collector socket.
 
 One JSON object per line, framed with `\n`. The logger task stamps `ts`/`seq`
 and wraps the `mp_evt_t` payload:

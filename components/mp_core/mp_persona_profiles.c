@@ -83,7 +83,10 @@ esp_err_t mp_persona_profiles_init(void)
         return ESP_OK;
     }
     if (!s_registered) {
-        mp_cfg_key_t keys[MP_MAX_CUSTOM_PERSONAS * 3];
+        /* Twelve descriptors occupy about 1.5 KiB. Registration happens on
+         * app_main's small stack, followed by nested NVS reads, so keep this
+         * temporary construction table out of the task stack. */
+        static mp_cfg_key_t keys[MP_MAX_CUSTOM_PERSONAS * 3];
         size_t n = 0;
         for (size_t i = 0; i < MP_MAX_CUSTOM_PERSONAS; i++) {
             char *key_enable = NULL;

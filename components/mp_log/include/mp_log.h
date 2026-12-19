@@ -59,6 +59,13 @@ void mp_evt_send(mp_evt_t *e);
 /** Initialise the logger: NVS boot counter, transport socket, worker task. */
 esp_err_t mp_log_init(void);
 
+/** Optional authenticated transport installed by the management component.
+ *  The callback runs only in the logger task and must send the complete frame.
+ *  Returning 0 acknowledges delivery; any other value triggers ring spillover.
+ *  Keeping this as a callback avoids an mp_log <-> mp_ctl component cycle. */
+typedef int (*mp_log_sink_t)(const char *frame, size_t len);
+void mp_log_set_sink(mp_log_sink_t sink);
+
 /** Set the persona id embedded in every subsequent event. */
 void mp_log_set_persona(const char *persona_id);
 

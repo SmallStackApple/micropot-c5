@@ -62,8 +62,17 @@ function Shell({ onLock }: { onLock: () => void }) {
       previous?.focus();
     };
   }, [menu]);
-  const { openAddDevice, openAlerts } = useUI();
+  const { openAddDevice, openAlerts, toast } = useUI();
   const state = useStateQuery();
+  const client = useQueryClient();
+  const changePollInterval = async (value: number) => {
+    try {
+      await api.setPollInterval(value);
+      await client.invalidateQueries({ queryKey: ["state"] });
+    } catch (error) {
+      toast("danger", "刷新设置失败", (error as Error).message);
+    }
+  };
   return <div className="console app-frame">
     <a className="skip-link" href="#workspace">跳到主要内容</a>
     <aside ref={sidebar} className={`sidebar ${menu ? "is-open" : ""}`} aria-label="设备导航" role={menu ? "dialog" : undefined} aria-modal={menu || undefined}>
@@ -78,7 +87,14 @@ function Shell({ onLock }: { onLock: () => void }) {
       <div className="sidebar-bottom"><CollectorBadge /><button className="text-button" onClick={onLock}><LockKeyhole size={14} />切换访问口令</button></div>
     </aside>
     <div ref={workspace} className="workspace">
-      <header className="topbar"><div className="topbar__left"><button className="icon-button mobile-menu" aria-label="打开导航" aria-expanded={menu} onClick={() => setMenu(true)}><Menu size={21} /></button><span className="breadcrumb">控制台 <span>/</span> 设备运维</span></div><div className="topbar__right"><span className={`live-label ${state.isError ? "live-label--error" : state.isPending ? "live-label--pending" : ""}`}><span className="status-dot" />{state.isError ? "连接中断" : state.isPending ? "正在连接" : "每 5 秒更新"}</span><button className="icon-button" aria-label="查看最近告警" onClick={openAlerts}><Bell size={18} /><span className="notification-count">{state.data?.alerts.length ?? "—"}</span></button></div></header>
+      <header className="topbar">
+        <div className="topbar__left"><button className="icon-button mobile-menu" aria-label="打开导航" aria-expanded={menu} onClick={() => setMenu(true)}><Menu size={21} /></button><span className="breadcrumb">控制台 <span>/</span> 设备运维</span></div>
+        <div className="topbar__right">
+          <label className="refresh-control"><span className="sr-only">状态刷新间隔</span><select aria-label="状态刷新间隔" value={state.data?.poll_interval ?? 2} onChange={event => void changePollInterval(Number(event.target.value))}>{[1, 2, 5, 10].map(seconds => <option key={seconds} value={seconds}>{seconds} 秒</option>)}</select></label>
+          <span className={`live-label ${state.isError ? "live-label--error" : state.isPending ? "live-label--pending" : ""}`}><span className="status-dot" />{state.isError ? "连接中断" : state.isPending ? "正在连接" : `每 ${state.data?.poll_interval ?? 2} 秒更新`}</span>
+          <button className="icon-button" aria-label="查看最近告警" onClick={openAlerts}><Bell size={18} /><span className="notification-count">{state.data?.alerts.length ?? "—"}</span></button>
+        </div>
+      </header>
       <main id="workspace" className="page-content" tabIndex={-1}><Suspense fallback={<LoadingState />}><Outlet /></Suspense></main>
       <footer className="console-footer"><span>MicroPot-C5 / 设备运维控制台</span><span><RadioTower size={13} /> 本地采集，按设备归档 <ArrowUpRight size={13} /></span></footer>
     </div>

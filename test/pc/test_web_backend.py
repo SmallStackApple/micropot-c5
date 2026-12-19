@@ -84,6 +84,29 @@ class WebAPITests(unittest.TestCase):
             self.assertEqual(status.json()["logstats"], {"dropped": 2, "queued": 1})
             self.assertEqual([call[0] for call in self.calls], ["status"])
 
+    def test_poll_interval_is_configurable_and_validated(self):
+        with TestClient(self.app) as client:
+            state = client.get("/api/state", headers=self.auth).json()
+            self.assertEqual(state["poll_interval"], 2)
+            changed = client.post(
+                "/api/settings/poll", headers=self.auth, json={"poll_interval": 1},
+            )
+            self.assertEqual(changed.status_code, 200)
+            self.assertEqual(changed.json()["poll_interval"], 1)
+            state = client.get("/api/state", headers=self.auth).json()
+            self.assertEqual(state["poll_interval"], 1)
+            for value in (0, 1.5, True, "1"):
+                with self.subTest(value=value):
+                    response = client.post(
+                        "/api/settings/poll", headers=self.auth,
+                        json={"poll_interval": value},
+                    )
+                    self.assertEqual(response.status_code, 400)
+            self.assertEqual(
+                client.post("/api/settings/poll", json={"poll_interval": 1}).status_code,
+                401,
+            )
+
     def test_security_headers_and_json_api_404(self):
         with TestClient(self.app) as client:
             response = client.get("/api/state", headers=self.auth)
@@ -137,6 +160,26 @@ class WebAPITests(unittest.TestCase):
             )
             self.assertEqual(too_large.status_code, 413)
             self.assertEqual(too_large.json()["err"], "body too large")
+
+    def test_stream_device_needs_no_legacy_event_host(self):
+        with TestClient(self.app) as client:
+            response = client.post(
+                "/api/devices", headers=self.auth,
+                json={
+                    "name": "unified", "host": "192.0.2.20",
+                    "proto": "stream", "psk": "device-secret",
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            state = client.get("/api/state", headers=self.auth).json()
+            added = next(dev for dev in state["devices"] if dev["name"] == "unified")
+            self.assertEqual(added["proto"], "stream")
+            self.assertEqual(added["event_host"], "")
+            bad = client.post(
+                "/api/devices", headers=self.auth,
+                json={"name": "bad-proto", "host": "192.0.2.1", "proto": "tls"},
+            )
+            self.assertEqual(bad.status_code, 400)
 
     def test_command_whitelist_and_same_origin_request(self):
         with TestClient(self.app) as client:
