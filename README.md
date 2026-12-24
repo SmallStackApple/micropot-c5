@@ -182,6 +182,8 @@ host 测试需要 GCC、GNU make、POSIX socket 和 OpenSSL，Windows 上建议 
 
 GitHub Actions 在推送到 `main` 和 Pull Request 时运行 PC Python（3.11 / 3.12）、POSIX host、前端、Chromium、文档链接和 Espressif 官方 action 的 ESP-IDF v6.1.1 固件编译任务，配置位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。文档链接检查也可本地离线执行：`python3 tools/check_docs.py`。
 
+每次 CI 运行会在 **Summary → Artifacts** 保留 14 天下载项：Python/host/Web/文档测试日志与结果、Chromium 报告与多分辨率截图，以及 `firmware-esp32c5-idf-v6.1.1` 固件包。固件包包含 app/bootloader/partition bin、ELF/map、构建与 size 报告、`SHA256SUMS` 和根据实际 `flasher_args.json` 生成的 `flash-command.txt`。
+
 ## 仓库结构
 
 | 路径 | 内容 |

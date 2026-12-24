@@ -6,6 +6,8 @@
 
 ### 持续集成
 
+- CI 上传测试报告、Chromium 截图以及带校验和与烧录命令的 ESP-IDF v6.1.1 固件产物，保留 14 天。
+
 - 新增 GitHub Actions CI：Python 3.11/3.12 回归、POSIX host 测试、前端测试与构建、Chromium 多分辨率检查、Markdown 链接检查及 Espressif 官方 action 的 ESP-IDF v6.1.1 固件编译。
 - 将项目 Python 下限明确为 3.11（匹配 FastAPI 0.165.1 的 `Requires-Python >=3.11`），并发布固定 wolfSSL 子模块提交以便干净检出；固件任务改用 Espressif 官方 `esp-idf-ci-action@v1` 和 `v6.1.1` 镜像版本。
 - GitHub 官方 checkout/setup actions 升级到 Node.js 24 运行时主版本，消除 Node.js 20 弃用警告。

@@ -26,6 +26,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Prepare test report directory
+        run: |
+          mkdir -p test-results
+          { echo "commit: $GITHUB_SHA"; echo "python-matrix-version: ${{ matrix.python-version }}"; } > test-results/environment.txt
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -37,9 +42,27 @@ jobs:
         run: python -m pip install -r tools/requirements-web-dev.txt
 
       - name: Run Python regression tests
+        id: tests
+        shell: bash
         run: |
-          python -m unittest discover -s test/pc -v
-          python -m compileall -q tools
+          set -o pipefail
+          { python --version; python -m unittest discover -s test/pc -v; } 2>&1 | tee test-results/python-unittest.log
+          python -m compileall -q tools >> test-results/python-unittest.log 2>&1
+
+      - name: Record test outcome
+        if: always()
+        run: |
+          echo "python-version: $(python --version 2>&1 || true)" >> test-results/environment.txt
+          echo "test-outcome: ${{ steps.tests.outcome }}" > test-results/result.txt
+
+      - name: Upload Python test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-tests-${{ matrix.python-version }}
+          path: test-results/
+          if-no-files-found: error
+          retention-days: 14
 
   host-tests:
     name: Firmware host unit tests
@@ -49,15 +72,36 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Prepare test report directory
+        run: |
+          mkdir -p test-results
+          echo "commit: $GITHUB_SHA" > test-results/environment.txt
+
       - name: Install host test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential libssl-dev make
 
       - name: Run host unit tests
+        id: tests
+        shell: bash
         run: |
-          make -C test/host
-          make -C test/host clean
+          set -o pipefail
+          make -C test/host 2>&1 | tee test-results/host-tests.log
+          make -C test/host clean >> test-results/host-tests.log 2>&1
+
+      - name: Record test outcome
+        if: always()
+        run: 'echo "test-outcome: ${{ steps.tests.outcome }}" > test-results/result.txt'
+
+      - name: Upload host test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: host-tests
+          path: test-results/
+          if-no-files-found: error
+          retention-days: 14
 
   web-tests:
     name: Console unit tests and build
@@ -66,6 +110,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Prepare test report directory
+        run: |
+          mkdir -p test-results
+          echo "commit: $GITHUB_SHA" > test-results/environment.txt
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -78,10 +127,26 @@ jobs:
         run: npm --prefix web ci
 
       - name: Test, typecheck and build console
+        id: tests
+        shell: bash
         run: |
-          npm --prefix web test -- --reporter=dot
-          npm --prefix web run typecheck
-          npm --prefix web run build
+          set -o pipefail
+          npm --prefix web test -- --reporter=dot 2>&1 | tee test-results/vitest.log
+          npm --prefix web run typecheck 2>&1 | tee test-results/typecheck.log
+          npm --prefix web run build 2>&1 | tee test-results/build.log
+
+      - name: Record test outcome
+        if: always()
+        run: 'echo "test-outcome: ${{ steps.tests.outcome }}" > test-results/result.txt'
+
+      - name: Upload frontend reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-tests
+          path: test-results/
+          if-no-files-found: error
+          retention-days: 14
 
   browser-tests:
     name: Console Chromium workflows
@@ -90,6 +155,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Prepare test report directory
+        run: |
+          mkdir -p test-results/screenshots
+          echo "commit: $GITHUB_SHA" > test-results/environment.txt
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -112,13 +182,16 @@ jobs:
           npm --prefix web run build
 
       - name: Check routes, responsiveness, keyboard and motion
+        id: browser
+        shell: bash
         env:
           CHROME_PATH: /usr/bin/google-chrome
           MICROPOT_REVIEW_PROFILE: /tmp/micropot-review-profile
-          MICROPOT_REVIEW_SHOTS: /tmp/micropot-review-shots
+          MICROPOT_REVIEW_SHOTS: ${{ github.workspace }}/test-results/screenshots
         run: |
-          test -x "$CHROME_PATH" || (echo "Chrome not found at $CHROME_PATH" && exit 1)
-          python test/pc/serve_web_review.py > /tmp/micropot-review-server.log 2>&1 &
+          set -o pipefail
+          test -x "$CHROME_PATH"
+          python test/pc/serve_web_review.py > test-results/review-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           ready=0
@@ -130,10 +203,23 @@ jobs:
             sleep 0.2
           done
           if [ "$ready" -ne 1 ]; then
-            cat /tmp/micropot-review-server.log
+            cat test-results/review-server.log
             exit 1
           fi
-          node test/pc/check_web_browser.mjs http://127.0.0.1:8086
+          node test/pc/check_web_browser.mjs http://127.0.0.1:8086 2>&1 | tee test-results/browser-check.log
+
+      - name: Record browser test outcome
+        if: always()
+        run: 'echo "test-outcome: ${{ steps.browser.outcome }}" > test-results/result.txt'
+
+      - name: Upload browser reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium-review
+          path: test-results/
+          if-no-files-found: error
+          retention-days: 14
 
   docs-tests:
     name: Documentation links and anchors
@@ -144,8 +230,21 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Validate Markdown links
-        run: python tools/check_docs.py
+        id: docs
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p test-results
+          python tools/check_docs.py 2>&1 | tee test-results/docs-check.log
 
+      - name: Upload documentation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: docs-check
+          path: test-results/
+          if-no-files-found: error
+          retention-days: 14
 
   firmware-build:
     name: ESP-IDF v6.1.1 firmware build
@@ -162,4 +261,16 @@ jobs:
         with:
           esp_idf_version: "v6.1.1"
           target: esp32c5
-          command: idf.py set-target esp32c5 && idf.py build && idf.py size
+          command: "set -o pipefail && idf.py set-target esp32c5 && idf.py build 2>&1 | tee build/build.log && idf.py size 2>&1 | tee build/size-report.txt"
+
+      - name: Package firmware and verification metadata
+        shell: bash
+        run: python tools/package_firmware_artifacts.py --build-dir build --output-dir artifacts/firmware --commit "$GITHUB_SHA" --idf-version v6.1.1 --target esp32c5
+
+      - name: Upload firmware artifacts and build report
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-esp32c5-idf-v6.1.1
+          path: artifacts/firmware/
+          if-no-files-found: error
+          retention-days: 14
