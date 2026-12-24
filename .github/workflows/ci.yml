@@ -148,22 +148,18 @@ jobs:
 
 
   firmware-build:
-    name: ESP-IDF firmware build
+    name: ESP-IDF v6.1.1 firmware build
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    container:
-      image: espressif/idf:v6.1
     steps:
       - name: Check out repository and pinned submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Configure ESP-IDF target and build firmware
-        shell: bash
-        run: |
-          . "$IDF_PATH/export.sh"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          idf.py set-target esp32c5
-          idf.py build
-          idf.py size
+      - name: Build firmware with Espressif official action
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: "v6.1.1"
+          target: esp32c5
+          command: idf.py set-target esp32c5 && idf.py build && idf.py size
