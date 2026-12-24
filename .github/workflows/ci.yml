@@ -160,7 +160,9 @@ jobs:
           submodules: recursive
 
       - name: Configure ESP-IDF target and build firmware
+        shell: bash
         run: |
+          . "$IDF_PATH/export.sh"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           idf.py set-target esp32c5
           idf.py build
