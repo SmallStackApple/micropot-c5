@@ -1,190 +1,104 @@
-# Personas and virtual devices
+# 人格、身份与虚拟设备
 
-A persona combines a brand, a service list and a hostname. A wire profile is
-an independent axis describing L3/L4 behaviour. Virtual devices bind these
-choices to IPv4 addresses.
+MicroPot-C5 把“看起来是谁”拆成几个独立维度：
 
-## Persona overlays and fingerprint contexts
+- **persona（身份）**：品牌、hostname、凭据与参考服务模板；
+- **wire profile**：TTL、窗口、ISN、options、RST/ICMP 等 L3/L4 线行为；
+- **service releases**：Telnet/HTTP/SSH/FTP 的实现、版本行为与监听端口；
+- **地址绑定**：主地址或 `vdev1..7` 选择某个 persona。
 
-The four built-in personas are preset templates for the same independent
-profile model used by custom slots `u1`..`u4`. `recommended` uses the static,
-brand-coherent definition documented here; `minimal` exposes only the primary
-application service, while `full` enables all services supported by that
-brand. Per-persona NVS overrides can then change individual services, ports,
-identity strings, credentials and supported wire parameters. A custom profile
-selects each canonical service kind (Telnet, HTTP, SSH, FTP) independently
-from the cross-brand service catalogue, so one device can combine, for
-example, Hikvision Telnet with Apache HTTP, OpenSSH and vsFTPd. The overrides
-require a reboot and never mutate shared brand behaviour tables. See
-[`OPERATIONS.md`](OPERATIONS.md#custom-personas-and-cross-brand-services) for
-namespaces, provider syntax, commands and precedence.
+品牌不自动决定协议实现，wire profile 也不等于运行某个真实操作系统。配置键语法见 [`CONFIGURATION.md`](CONFIGURATION.md)。
 
-A profile also selects its primary exposure (`wifi`, `eth`, or `both`) and can
-provide per-interface MAC defaults. MACs remain physical-interface properties:
-all vdev aliases on one NIC share that NIC's MAC, and the management plane
-stays on the configured default interface. Explicit global `net.*` settings
-take precedence over profile defaults.
+## 内置参考身份
 
-For stack419 traffic, the selected wire profile supplies a per-persona
-parameter block. Each virtual device also owns separate ISN and ICMP IP-ID
-runtime state. Listeners, established TCBs, retransmissions, closed-port RST,
-ICMP and UDP replies resolve this context from the actual destination address;
-this includes the shared FTP PASV listener pool. Resource ceilings such as
-TCB count and ring capacity remain global.
+| id | 品牌数据 | 默认定位 | wire 默认方向 |
+|---|---|---|---|
+| `ipcam-01` | `hikvision_ipcam` | HIKVISION 摄像机登录与设备页面 | 品牌/lwIP 路径或显式覆盖 |
+| `router-01` | `tplink_router` | TP-LINK 路由器页面与文案 | 品牌/lwIP 路径或显式覆盖 |
+| `printer-01` | `hp_printer` | HP 打印机页面与文案 | 品牌/lwIP 路径或显式覆盖 |
+| `linux-419` | `linux_419` | Linux 风格主机、shell 与服务组合 | `linux419` / `stack419` |
 
-Only `linux419` is currently a validated fingerprint profile. Adding a new
-profile requires reference fingerprint data and packet/golden regression, not
-merely changing a few Linux 4.19 values. Vendor HTTP served by
-`esp_http_server` remains on lwIP and is not covered by stack419 fingerprint
-overrides.
+内置身份与 `u1`..`u4` 使用同一底层 profile 模型：
 
-## Multiple virtual devices
+- `recommended` 使用各品牌的参考一致组合。
+- `minimal` 对嵌入式品牌保留 HTTP，对 Linux 保留 SSH。
+- `full` 启用品牌支持的服务，优先 `httpd/sshd` 等实现。
+- 显式 `<ns>.on.*`、`.port.*` 或服务 provider 覆盖模板选择；覆盖写入 NVS 并要求重启，不修改共享品牌表。
 
-The default interface supports a primary IPv4 address, up to seven persona
-aliases and a dedicated management address. All aliases share the default
-interface MAC. This matches IP aliasing on a real host and also respects the
-single-MAC constraint of an 802.11 infrastructure station. When WiFi and
-W5500 run concurrently, each physical interface has its own primary IP/MAC;
-aliases still belong only to the selected default interface.
+`linux-419` 组合的是模拟的 Linux 4.19 报文行为、品牌应用页面与协议服务，不是 Linux 内核。版本档案（Apache 2.4.x、OpenSSH 7.9/8.4 等）也只描述共享引擎已实现的差异，不承诺上游全部行为或漏洞。
 
-`mp_vif` answers ARP for aliases and diverts alias-destined IPv4 traffic into
-the packet engine through esp-lwip's `LWIP_HOOK_IP4_INPUT` before lwIP drops
-it as not-for-us. Listeners match `(vaddr, port)`; the wildcard binding serves
-the primary address.
+## 多虚拟地址与共享 MAC
 
-Configure aliases with the build-time *Virtual devices (IP aliases)* menu or
-runtime `vdev1..7.ip` and `vdev1..7.persona` keys. Alias changes require a
-reboot. Keep aliases outside the DHCP pool so the primary lease cannot
-collide with an alias.
+默认接口支持主 IPv4、最多七个 persona 别名和独立管理地址。管理地址不附蜜罐 persona。Wi-Fi 与 W5500 并发时，每个物理接口有各自 IP/MAC，但所有别名仍只在 `net.default` 选定的接口上。
 
-Persona identity (brand/hostname/credentials), service releases and wire
-profile (L3/L4 behaviour) are independent. The Web UI's slot editor composes
-them without making the device brand choose the service implementation. Each
-persona retains its four legacy canonical service bindings and adds `s1..s4`
-for identity-independent `implementation[@version]` instances. Multiple HTTP,
-SSH, Telnet or FTP instances may therefore use different ports, subject to the
-24-instance/listener budgets and provider capabilities.
+`mp_vif` 响应别名 ARP，并通过 `LWIP_HOOK_IP4_INPUT` 将目标为别名的 IPv4 流量导入 packet engine。监听器按 `(vaddr, port)` 匹配；通配绑定服务主地址。
 
-Built-in personas are reference configurations. Release ids include `apache`
-(2.4.38 and 2.4.49), `openssh` (7.9p1 and 8.4p1), `dropbear` (2012.55 and
-2014.63) and `vsftpd` (3.0.3). These are behaviour profiles for the existing
-protocol engines, not complete emulations of every upstream release difference.
-Mixing brand vendors on one MAC is allowed but emits a narrative-coherence
-warning at boot because the network sees one multi-identity host.
+配置约束：
 
-## L2 identity: MAC and DHCP hostname
+- `vdevN.ip` 与 `vdevN.persona` 需重启生效，建议别名放在 DHCP 池外。
+- 别名当前要求绑定支持 packet engine 的 wire profile（如 `linux419`）。
+- `mp_http_ui`（`esp_http_server`/lwIP）只服务主地址，不会自动为别名开启厂商页面。
+- 别名共享物理接口 MAC，ARP 和帧源地址遵守物理 NIC 身份。不同品牌组合会产生叙事一致性警告，不自动拒绝。
+- FTP PASV 池全局共享、端口固定为 `40021–40024`。
 
-Each brand declares a vendor OUI in `mp_brand_meta_t.mac_oui`. At boot,
-`mp_net_init()` combines that OUI with the unique tail of each interface's
-factory eFuse MAC, keeping boards and physical interfaces distinct. WiFi uses
-`esp_wifi_set_mac()` while disabled; W5500 receives `ETH_CMD_S_MAC_ADDR`
-before the Ethernet driver starts. The DHCP hostname comes from
-`mp_persona_t.hostname`.
+自定义 persona 还可设置主身份物理暴露范围 `uN.net`（`wifi`/`eth`/`both`）和 `uN.wmac`/`uN.emac`。这些只决定主身份的接口暴露与物理 MAC 默认，不会把虚拟别名或管理面搬到另一个接口。全局 `net.wifi_mac`/`net.eth_mac` 优先于 persona 默认。
 
-`net.mac` overrides the complete default-interface address
-(`aa:bb:cc:dd:ee:ff`), while `net.wifi_mac` and `net.eth_mac` provide explicit
-per-interface overrides. `net.hostname` overrides the DHCP hostname. All
-require a reboot. The first MAC octet must have bit 0 clear (an even first
-octet), and two concurrently enabled interfaces must not share a MAC.
+## 网络线行为与独立状态
 
-| Brand | Vendor OUI | Nmap prefix lookup | Hostname |
+stack419 的参数块来自所选 wire profile，ISN 与 ICMP IP-ID 运行状态按虚拟设备分开。listener、已建立 TCB、重传、closed-port RST、ICMP 与 UDP 回复按实际目标地址解析上下文，包括共享 FTP PASV listener 的数据连接。
+
+全局预算（TCB 上限、ring 总量、会话上限、pre-auth 门控）不按身份独立翻倍。某个身份遭遇负载仍可能影响共享资源，这是后续“跨虚拟设备负载串扰与资源隔离”工作的重点之一。
+
+目前 `linux419` 是已定义的线行为 profile。新增 profile 需要参考设备报文、字段差异与 packet/golden 回归，而不是只改 TTL 或窗口常量。
+
+### MAC 与 DHCP hostname
+
+品牌 `mp_brand_meta_t.mac_oui` 指定 OUI。启动时 `mp_net_init()` 将 OUI 与各接口 eFuse 唯一尾字节组合，使不同板卡和物理接口保持区分。Wi-Fi 在禁用时通过 `esp_wifi_set_mac()` 设置，W5500 在启动前通过 `ETH_CMD_S_MAC_ADDR` 设置。
+
+| 品牌 | 默认 OUI | Nmap OUI 前缀识别 | 默认 hostname |
 |---|---|---|---|
 | `hikvision_ipcam` | `44:19:B6` | Hangzhou Hikvision | `IPCAM-01` |
 | `tplink_router` | `00:1D:0F` | TP-Link Technologies | `TP-LINK_WR841N` |
 | `hp_printer` | `00:01:E6` | Hewlett Packard | `HP-LaserJet-M428` |
 | `linux_419` | `00:E0:4C` | Realtek | `linux` |
 
-Other OUIs can be assigned in brand data for a deliberate lab scenario. Use
-identity spoofing only on networks you own.
+`net.wifi_mac`/`net.eth_mac` 覆盖对应物理接口，`net.mac` 是默认接口旧键；`net.hostname` 覆盖 DHCP 名称。MAC 第一字节必须为偶数（单播），并发接口不得共享 MAC。任何身份模拟都只能在你拥有或获授权的网络中进行。
 
-## Brand-coherent service behaviour
+## 行为一致性细节
 
-- **Telnet echo:** the server negotiates WILL ECHO and echoes input BusyBox
-  style: usernames and shell commands are visible, passwords are not.
-- **Reboot commands:** `reboot` and `shutdown` return the brand's canned
-  response, linger briefly and drop the session with `reason:"reboot"`.
-- **Consistent identity:** the spoofed station MAC and the MAC returned by
-  shell `ifconfig` agree.
-- **HTTP identity:** the `Server` header and error-page address line come
-  from the active brand.
-- **Flood safety:** listeners share a session budget. Excess connections are
-  accepted and closed immediately with `svc.overload`; logging does not emit
-  per-packet UART messages from the tcpip thread.
+- Telnet 协商回显：用户名和 shell 命令可见，密码不回显。
+- `reboot` / `shutdown` 返回品牌文本，短暂停留后以 `reason:"reboot"` 关闭。
+- shell `ifconfig` 看到的 MAC 与物理接口设置保持一致；别名共享接口 MAC 是明确模型。
+- HTTP `Server` 和错误页地址签名来自当前行为数据。
+- 会话超预算时 listener 接受后立即关闭并记录 `svc.overload`，避免无界分配。
 
-## Linux 4.19 simulation persona
+## `linux-419` 线行为
 
-The `linux-419` persona selects brand `linux_419`, hostname `linux` and the
-`linux419` wire profile. Select it under *Device persona* → *Generic Linux
-4.19 server*, or assign it to a virtual-device alias.
+`linux-419` 选择 `linux_419` 品牌、默认 hostname `linux` 与 `linux419` wire profile。`mp_stack419` 使用 lwIP raw PCB 在 lwIP 协议栈前处理相关 TCP、UDP、ICMP 报文：
 
-### TCP/IP wire behaviour
+- ISN 参考 `secure_tcp_sequence_number` 的 SipHash-2-4 与四元组/时钟结构；
+- SYN-ACK options 参考 `tcp_options_write`（目标参考如 `MSS|NNS|NW`）；
+- LISTEN 探针与 closed reset 参考 `tcp_rcv_state_process`、`tcp_v4_send_reset`；
+- ICMP echo 与端口不可达参考 `icmp.c`；
+- 默认参数针对通用 `Fingerprint Linux 4.19` 参考项（时间戳关闭、IP-ID 0、窗口 64240、TTL 64、DF）。
 
-`mp_stack419` uses lwIP raw PCBs to intercept inbound TCP, UDP and ICMP before
-lwIP's own stack. Replies are built complete, including the IP header, and
-emitted through an IP_HDRINCL PCB. Behaviour is modelled on Linux v4.19
-sources:
+内置精简 TCP 状态机负责握手、序号/ACK、延迟 ACK、重传、FIN/RST 和 TIME_WAIT，应用服务通过 `s419` transport 复用。Nmap 结果受版本、权限、路由时延、网络路径和并行探针影响；应报告实测命令与结果，不把默认参数等同“不可识别”。
 
-- ISN generation follows `secure_tcp_sequence_number` using SipHash-2-4 over
-  the four-tuple and a 64 ns clock.
-- SYN-ACK options follow `tcp_options_write` (`MSS|NNS|NW`, nmap
-  `M5B4NNSNW6`).
-- LISTEN probes and closed-port resets follow `tcp_rcv_state_process` and
-  `tcp_v4_send_reset` (nmap T2–T7 behaviour).
-- ICMP echo and port-unreachable responses follow `icmp.c` (IE/U1).
-- The target is the generic `Fingerprint Linux 4.19` nmap-os-db record:
-  timestamps disabled (`TS=U`), TCP IP-ID 0, window 64240 (`FAF0`), TTL 64
-  and DF set.
+## Linux 风格应用与文件系统
 
-A small TCP session machine provides handshake, sequence/ack tracking,
-delayed ACK, retransmission, FIN/RST and TIME_WAIT. Services run unchanged on
-the `s419` transport backend. lwIP still handles ARP and the honeypot's own
-outbound collector traffic.
+- **Telnet**：bash 风格交互、真实 cwd、`ls/cd/cat/grep`、动态 `ifconfig/ip/route`、内置 `ps/df/free/ss/netstat` 和 `wget/curl` URL 采集事件。
+- **HTTP**：Apache 风格页面、`It works!` 默认首页、错误文档和签名、keep-alive、缺 Host 返回 400、静态内容 POST/TRACE 返回 405（以当前行为表为准）。
+- **SSH**：wolfSSH 提供真实 SSH-2.0 加密与认证流程，banner 为 `SSH-2.0-OpenSSH_7.9p1` 配置值；支持稳定 RSA-2048 与 ECDSA P-256 host key、密码捕获和认证后 shell。它不是运行上游 OpenSSH 二进制。
+- **FTP**：vsftpd 风格问候与命令响应，只读 RETR/LIST 与 PASV 数据通道，记录 `ftp.login_attempt`、`ftp.download`；负载超限时按策略返回 421。
+- **伪文件系统**：包含 `/etc/passwd`、`/etc/shadow`、SSH 配置、`/proc/*`、认证日志样例与 shell 历史等静态树。`storage` 分区的可写 overlay 是后续工作。
 
-### Application services
+## 当前限制
 
-- **Telnet:** a bash-flavoured shell over the fake filesystem, with real cwd,
-  `ls/cd/cat/grep`, live `ifconfig/ip/route`, canned `ps/df/free/ss/netstat`,
-  and `wget/curl` URL harvesting as `telnet.download` events.
-- **HTTP:** Apache/2.4.38-style responses, default *It works!* index, error
-  documents and `<address>` signatures, keep-alive, 400 for missing Host and
-  405 for POST/TRACE to static content.
-- **SSH:** real SSH-2.0 through wolfSSH, `SSH-2.0-OpenSSH_7.9p1`, stable
-  RSA-2048 and ECDSA P-256 host keys, password capture and an encrypted shell
-  for valid credentials. Events include `ssh.auth_attempt` and `ssh.command`.
-- **FTP:** vsftpd 3.0.3-style greetings and command responses, read-only
-  RETR/LIST and PASV data channels. Events include `ftp.login_attempt` and
-  `ftp.download`; excess clients receive 421 rather than reproducing a crash.
+- **共享身份与关联风险**：所有同 NIC 别名共享 MAC；人格时钟为基础时间加 uptime，文件时间与多个主机状态仍可能表现漂移。
+- **模板与状态共享**：只读伪文件系统是 provider 全局模板；多个身份使用 Linux provider 时可共享 hostname/文件/`shadow` 模板内容，但认证与事件归属按 persona 区分。
+- **实例隔离有限**：每个真实 `sshd` 实例可有独立 wolfSSH context、协议标识与 host-key 设置，但 KEX 串行锁、pre-auth 上限、PASV 池和内存/TCB 预算仍共享。
+- **监听与重绑定**：标记 `needs_reboot` 的变更需要重启，当前没有通用的在线 unlisten/drain 后全量重建流程。
+- **协议边界**：厂商 `mp_http_ui` 只服务主地址且不继承 stack419 指纹；UDP 应用服务未完成；FTP PASV 不是系统临时端口分配。
+- **日志风险**：UDP 旧版日志不能发现静默死掉的采集器；管理流有离线 ring，但 ring 容量和 SPIFFS 故障仍限制可回放数量。
 
-### Fake filesystem
-
-`linux419_fs.c` supplies a distro-neutral tree including `/etc/passwd`,
-`/etc/shadow`, `/etc/ssh/sshd_config`, `/proc/*`, `/var/log/auth.log` and
-`/root/.bash_history`. The reserved `storage` partition remains available
-for the planned writable overlay behind `mpfs_overlay_*`.
-
-## Current limitations
-
-- All virtual devices share one MAC. Mixed vendors are warned about but not
-  forbidden.
-- Alias devices require a packet-engine wire profile such as stack419.
-  lwIP-socket services, including vendor `mp_http_ui` pages, serve only the
-  primary address. The FTP PASV pool is shared and wildcard-bound.
-- Remote changes marked `needs_reboot` require a restart; listeners are not
-  torn down and rebound live.
-- Persona time is a fixed base plus uptime, so the emulated host appears to
-  have a drifting RTC.
-- The fake filesystem is read-only. Shell and FTP uploads are simulated.
-  Its contents are a provider-global template: multiple personas sharing the
-  Linux provider share hostnames, files and the generated `/etc/shadow`
-  template, although authentication and event attribution remain persona
-  scoped.
-- Each real `sshd` instance owns its wolfSSH context, host-key selection and
-  protocol banner. KEX serialization, pre-auth limits, the FTP PASV pool and
-  the fake filesystem remain shared resources rather than fully isolated
-  per-service sandboxes.
-- FTP PASV uses a fixed four-port pool (40021–40024), not kernel ephemeral
-  ports.
-- UDP collector transport cannot detect a silently dead collector; see
-  [`OPERATIONS.md`](OPERATIONS.md#logging-reliability).
-
-For real-tool validation commands see [`TESTING.md`](TESTING.md).
+实机验证命令与判据见 [`TESTING.md`](TESTING.md)，研究查新与跨层矛盾建议见 [`NOVELTY-SEARCH-2026.md`](NOVELTY-SEARCH-2026.md)。

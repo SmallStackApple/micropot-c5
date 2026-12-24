@@ -1,79 +1,63 @@
-# Roadmap
+# 路线图
 
-This roadmap describes the current tree, not the original phase-1 plan.
-Implemented items still require the hardware validation matrix appropriate to
-each change; see [`TESTING.md`](TESTING.md).
+本路线图按“当前限制与风险”排序，不承诺日历日期。功能出现在仓库中不等于已经完成所有硬件验证；完成条件与验证方法以 [`TESTING.md`](TESTING.md) 为准。
 
-## Completed baseline
+## 近期优先：把已有能力验证扎实
 
-### Single-device honeypot
+### M1. 可重复的配置与部署基线
 
-- Brand-driven HIKVISION camera, TP-LINK router, HP printer and Linux 4.19
-  personas on a primary IPv4 address.
-- Telnet, HTTP, FTP, banner-level SSH and real SSH-2.0 services.
-- Brand-agnostic service interpreters and a protocol-agnostic JSON event bus.
-- UDP/TCP collection, bounded queues and a shared session-overload budget.
+- 为常用 Wi-Fi、W5500、单身份与多别名组合提供经过实机核对的最小配置说明。
+- 对管理 PSK、Web token、非 TLS 管理链路与非隔离部署威胁模型给出一致检查和警告。
+- 明确固件版本、Git 提交、依赖锁与构建产物的对应关系；需要发布时建立标签和构建清单，而不是只用测试示例版本号。
 
-### Multiple virtual devices
+**完成条件：** 新机器仅按文档可从干净克隆构建、烧录、注册并观察到测试事件；结果记录提交、SDK 版本和板型。
 
-- Primary address plus up to seven configurable IPv4 persona aliases and a
-  dedicated management address.
-- Per-session persona attribution and per-`(vaddr, port)` listener matching.
-- Alias ARP/input diversion through `mp_vif` and the lwIP input hook.
-- Independent persona and wire-profile binding per virtual device.
-- Runtime primary-persona selection and NVS-backed alias configuration.
+### M2. 协议、多别名与资源故障矩阵
 
-### Runtime management and observability
+- 对四个内置人格和常用自定义组合重跑真实协议客户端、Nmap `-O`/`-sV`、SSH 算法、FTP PASV 与凭据交互。
+- 验证 Wi-Fi/W5500 单接口与双接口、默认/双暴露 scope、断链恢复和 DHCP 续租。
+- 在日志中断、重连回放、连接 churn、SSH pre-auth 压力和会话洪泛下记录 heap、PSRAM、TCB、wolfSSL 和事件丢失。
 
-- Validated NVS configuration with live/reboot-applied keys and audit events.
-- Signed UDP/TCP control channel, serial rescue CLI and multi-device web UI.
-- Runtime performance events and heap, PSRAM, TCB and session watermarks.
-- Configurable log queue, TCP transport and SPIFFS spillover controls.
+**完成条件：** 结果记录包含配置和原始指标；失败或退化项进入 issue，不以“代码路径存在”替代通过结论。
 
-### Linux 4.19 wire and application behaviour
+### M3. 跨层一致性与可关联性测量
 
-- Raw-packet stack419 engine with `s419` transport, mini TCP session machine,
-  Linux-oriented ISN/options/reset/ICMP behaviour and bounded TCB resources.
-- Apache, OpenSSH and vsftpd-compatible application identities over the
-  engine, plus a bash-flavoured shell and read-only fake filesystem.
-- PSRAM-aware task, ring and wolfSSH allocation policies.
+- 建立声明式人格约束（候选 DPS），检查 OUI、MAC、hostname、应用版本、文件系统和 wire profile 的明显矛盾。
+- 用相同探针比较真实参考设备、MicroPot-C5 与基线实现，输出逐字段、状态与时序差异。
+- 测量共享 MAC、时钟、ISN/IP-ID、负载与内存串扰导致的跨虚拟 IP 可关联性。
 
-## Remaining work
+**完成条件：** 探针、脱敏配置、原始 PCAP/指标与统计方法可复跑；同时报告不一致和正向结果，不预先声称“不可识别”。研究背景见 [`NOVELTY-SEARCH-2026.md`](NOVELTY-SEARCH-2026.md)。
 
-### Writable filesystem overlay
+## 中期功能工作
 
-Implement the existing `mpfs_overlay_*` interface with a LittleFS-backed
-`storage` partition. Make lookup and directory enumeration consult the
-overlay, then connect shell redirection/downloads and FTP write commands.
-Define per-persona isolation, quotas and reset/retention behaviour before
-enabling persistent attacker artefacts.
+### 可写文件系统 overlay
 
-### UDP application services
+- 实现现有 `mpfs_overlay_*` 接口，使用预留 `storage` 分区的 LittleFS。
+- 路径查找和目录枚举先查 overlay；接入 shell 重定向/下载与 FTP 写命令。
+- 在任何持久攻击者数据开启前，先定义人格隔离、配额、写入限速、重置和保留策略，以及 PSRAM/NVS 调用约束。
 
-`mp_udp_listener` provides the listener and pseudo-session groundwork. Add
-and register the first brand behaviours (for example DNS, SNMP or SSDP), then
-extend event correlation and regression fixtures for UDP interactions.
+**完成条件：** 配额与越界测试、重启持久化/重置测试、并发写入与低内存恢复测试通过；文件内容不会跨人格非预期泄漏。
 
-### HTTP convergence (optional simplification)
+### 第一批 UDP 应用服务
 
-Vendor `mp_http_ui` pages still use `esp_http_server` and serve only the
-primary address, while `mp_apache` runs on `mp_xport`. A unified transport
-path would make per-alias vendor HTTP possible, but must preserve existing
-brand login pages and behaviour. This is an architectural simplification,
-not a prerequisite for the current alias support.
+- `mp_udp_listener` 和伪会话已有基础；选择有明确人设价值且资源可预算的服务（如 DNS、SNMP 或 SSDP）先做小范围实现。
+- 把请求/响应关联、超时与缓存状态纳入事件 schema 和回放验证，而不是只记录无上下文的数据报。
 
-### Hardware validation and maintenance
+**完成条件：** 对应品牌行为表、最小协议测试、异常/洪泛资源测试和多地址归属测试齐全；文档明确支持的报文子集。
 
-- Repeat golden event-stream checks after protocol or registry changes.
-- Re-run nmap `-O`/`-sV`, SSH algorithm, FTP and credential-interaction checks.
-- Exercise SSH pre-auth, connection churn, log outages and session floods
-  while recording resource watermarks.
-- Revisit static memory figures and pinned wolfSSL/wolfSSH patch anchors when
-  dependencies or ESP-IDF versions change.
+### 厂商 HTTP 传输收敛（可选架构简化）
 
-## Later ideas
+`mp_http_ui` 仍使用 `esp_http_server` 且只服务主地址，`mp_apache` 运行在 `mp_xport`。收敛到统一 transport 后，可为别名提供完整厂商 HTTP，但必须保留现有品牌页面、登录语义与事件行为，并重新评估每地址内存成本。
 
-- Attacker-uploaded artefact inspection and persistence simulation.
-- More brands and protocols per persona; per-persona clock drift.
-- Richer PC-side correlation and analysis over JSONL event streams.
-- Automated integration tests for the control channel and web UI.
+**完成条件：** 旧品牌 golden 行为不退化、别名入口测试通过、双接口绑定正确；纯架构简化不应破坏配置兼容。
+
+## 后续候选（需先完成资源与边界评估）
+
+- 持久身份与密钥治理：每实例独立 host key、默认秘密审计、签名 OTA、安全启动/flash 加密部署文档。
+- 更丰富的数据导出与 PC 侧关联：保留原始 JSONL 兼容，提供明确的 SIEM 或会话聚合格式而非隐式改 schema。
+- 状态化世界模型：摄像机的媒体/PTZ、打印机任务、路由器 DHCP 等状态跨协议一致，再评估有限成本的后端升级。
+- 多板卡与长时间稳定性：设备时钟、注册、集中认证、数据保留和自动恢复测试。
+
+## 不列入当前承诺
+
+“首次”“不可识别”“完整复现某 OS/服务”“公网部署绝对安全”等表述不属于可执行路线图目标。研究与专利定位必须以在先技术检索和实验数据为准。

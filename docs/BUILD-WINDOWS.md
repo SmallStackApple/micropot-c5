@@ -1,199 +1,185 @@
-# Building MicroPot-C5 on Windows
+# Windows 构建与运行指南
 
-Native Windows 10/11 x64 is supported for the firmware build, flashing and
-the Python PC tools. The host unit tests are POSIX-only; run those in WSL2
-(see the bottom of this page).
+本文适用于 Windows 10/11 x64 原生环境。固件编译、烧录与 Python PC 工具不需要 Git Bash、WSL 或 MSYS2；完整 host 单元测试依赖 POSIX API，需用 WSL2 或 Docker。
 
-The build does **not** need Git Bash, `sh`, `sed`, MSYS2 or WSL. wolfSSL is
-provided by the pinned `third_party/wolfssl` Git submodule; wolfSSH remains a
-managed component and its compatibility patch is applied during configure.
+## 1. 准备环境
 
-## 1. Prerequisites
+- **ESP-IDF 6.1**：用 Espressif 安装器安装。打开 “ESP-IDF 6.1 PowerShell”，或在普通 PowerShell 中执行对应的 `export.ps1`。
+- **Python 3.10+**：安装器自带 Python 可用于 PC 工具。
+- **Git for Windows**：用于主仓库和子模块。
+- **Node.js 22+**：仅构建/开发 `web/` 前端需要，运行后端和前端产物不需要 Node。
+- **串口驱动**：原生 USB-Serial/JTAG 通常被 Windows 识别为 COM；CP210x、CH343 等桥接芯片需安装厂商驱动。
 
-- **ESP-IDF 6.1** installed with the Espressif installer. Open the
-  *ESP-IDF 6.1 PowerShell* shortcut (or run `export.ps1` in a normal
-  PowerShell). The Linux activation script mentioned in the README is not
-  used on Windows.
-- **Python 3.10+** (the installer's bundled Python is fine).
-- **Git for Windows**.
-- A USB driver for the board:
-  - ESP32-C5 dev boards normally expose **USB-Serial/JTAG**, which
-    Windows 10/11 recognises natively as a COM port.
-  - If your board uses a separate UART bridge (CP210x, CH343, ...), install
-    the vendor driver.
+确认环境变量已加载：
 
-## 2. Use a short, ASCII-only path
+```powershell
+idf.py --version
+python --version
+node --version
+```
 
-wolfSSL has deep source paths and Windows still has a 260-character limit
-in many tools. Clone to something like `C:\esp\micropot-c5`, not under a
-long `C:\Users\<name>\Documents\...` path, and avoid spaces/non-ASCII.
+## 2. 路径与克隆
 
-Enable long paths as a safety net:
+wolfSSL 目录层级较深，部分 Windows 工具仍受传统 260 字符路径限制。建议放在 `C:\esp\micropot-c5` 之类的短 ASCII 路径，避免空格和中文目录。
+
+```powershell
+cd C:\esp
+git clone --recursive https://github.com/SmallStackApple/micropot-c5.git
+cd micropot-c5
+git submodule update --init --recursive
+```
+
+可选开启 Git 与系统长路径：
 
 ```powershell
 git config --global core.longpaths true
-
-# Administrator PowerShell:
+# 管理员 PowerShell：
 New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem `
   -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force
 ```
 
-## 3. Build
+## 3. 依赖固定与编译
+
+当前关键依赖由仓库文件锁定：
+
+- 目标：`esp32c5`；
+- ESP-IDF：6.1 分支，`dependencies.lock` 当前解析为 **6.1.1**；
+- wolfSSH：托管组件 `wolfssl/wolfssh` **1.4.20**；CMake 配置时运行 `tools/patch_wolfssh.cmake`，幂等修复 `rsa-sha2-512` 字符串锚点；
+- W5500：官方组件 `espressif/w5500` **2.0.0**；
+- wolfSSL：自定义 fork 子模块 `third_party/wolfssl`，当前 gitlink 为 `863fcd29e6a7354daa52427bb70833f08387a81c`（包含 C5 RSA modular exponentiation 并发修复）。以 `git ls-tree HEAD third_party/wolfssl` 与 `components/wolfssl/README.md` 为核对依据。
+
+正常编译：
 
 ```powershell
-cd C:\esp\micropot-c5
-git submodule update --init --recursive
-
-idf.py set-target esp32c5      # first time only
+idf.py set-target esp32c5     # 首次或切换目标时
 idf.py build
+idf.py size
 ```
 
-wolfSSL is pinned at commit `3dcc8acc7da2b509b3b3bff609fd56bf708ab3d8` and
-already includes ESP32-C5 support. The component adapter compiles the upstream
-memory diagnostics file as GNU C17 because ESP-IDF 6.1 otherwise treats its
-`thread_local` identifier as a C23 keyword.
+若删除 `managed_components/` 或切换机器，先执行 `idf.py reconfigure`。不要把 Linux 下生成的 `build/` 缓存直接用于 Windows；跨平台/跨工具链移动后删除该目录重新生成。`sdkconfig` 不提交，因为它可能包含 Wi-Fi 密码、本地 IP 与板级参数。
 
-If you ever delete `managed_components/`, re-run:
-
-```powershell
-idf.py reconfigure
-```
-
-Do **not** reuse a Linux `build/` directory on Windows. Delete `build/`
-when switching hosts. `sdkconfig` can be reused, but it is not committed
-because it may contain WiFi credentials and a local collector address.
-
-## 4. Configure and flash
+## 4. menuconfig、烧录与首次上线
 
 ```powershell
 idf.py menuconfig
 ```
 
-Set at least:
+在 *MicroPot-C5 honeypot* 中至少配置：
 
-- Network interface(s); WiFi SSID / password when WiFi is used
-- For W5500: actual SPI/INT/RST GPIOs and DHCP or static IPv4 settings
-- *Management plane* → management IPv4 and a non-default control PSK
-- *Device persona* (camera / router / printer / Linux 4.19)
-- Legacy collection only: set `log.unified=false`, then configure the collector
-  IPv4 (`Log host`) and port. The default unified stream needs neither.
+- Wi-Fi SSID/密码，或 W5500 实际 GPIO 与 DHCP/静态地址；
+- 默认网络接口与暴露范围（默认 Wi-Fi）；
+- *Management plane* 的管理 IPv4 与非默认 `ctl.psk`；
+- 主身份 persona；
+- 默认统一流保持 `log.unified=true`。只有使用旧版独立采集时才设 `false` 并配置 `log.host`、`log.port`、`log.tcp`。
 
-Then find the COM port in Device Manager (*Ports (COM & LPT)*) and flash:
+在设备管理器查看 COM 号后烧录：
 
 ```powershell
 idf.py -p COM5 flash monitor
 ```
 
-Notes:
+- 无法进入下载模式时：按住 **BOOT**，短按 **RESET**，松开 BOOT 后重试；先关闭其他串口监视器。
+- 退出 monitor：`Ctrl+]`。
+- 串口会报告主地址，例如 `honeypot online at 192.168.1.100`。Web 注册应使用**管理地址**（`mgmt.ip`），不一定是这一行主地址。
+- 默认 `log.console` 关闭，事件不会逐条刷到串口；这不表示事件链路故障。
 
-- If flashing cannot connect, hold **BOOT**, tap **RESET**, release BOOT,
-  and retry. Close any other serial monitor first.
-- `idf.py monitor` exits with `Ctrl+]`.
-- The serial console prints the obtained IP, e.g.
-  `honeypot online at 192.168.1.100`.
-- `CONFIG_MICROPOT_LOG_CONSOLE` is off by default; events go to the
-  authenticated management stream, not to the serial console.
+## 5. 启动 PC 服务与控制台
 
-## 5. PC-side tools
-
-The collector and CLI use only the standard library. The integrated web
-console uses FastAPI and Uvicorn; install its server dependency set,
-then build the local React bundle with Node.js 22+. Use `python`, not `python3`:
+Windows 使用 `python`（不是 `python3`）和 `copy`：
 
 ```powershell
-# Integrated web UI + unified management/event streams
 copy tools\devices.example.json tools\devices.json
+# 先编辑 tools\devices.json 中的管理 host、端口和 PSK
 python -m pip install -r tools\requirements-web.txt
 npm --prefix web ci
 npm --prefix web run build
 python tools\micropot_web.py --no-collector
 ```
 
-Edit `tools\devices.json` first. Keep `"proto":"stream"`; `host` and `port`
-then identify the single management/event endpoint and the PSK authenticates
-the subscription. No `event_host` is needed, even with multiple nodes. The
-combined JSONL remains in `logs\`, and device-isolated copies are written below
-`logs\devices\<name>\`.
+打开 `http://127.0.0.1:8080`。推荐注册 `"proto":"stream"`：管理和事件共用一个 TCP 端点，PSK 验证订阅，多个节点都不需要 `event_host`。组合日志写入 `logs\`，按设备拆分的日志在 `logs\devices\<name>\`。
 
-The old two-process mode is still supported for `log.unified=false` and legacy
-`udp`/`tcp` registry entries (for multiple legacy nodes, set `event_host` to
-each node's primary/source IP):
+旧版双进程模式（设备 `log.unified=false`）：
 
 ```powershell
 python tools\log_collector.py --host 0.0.0.0 --port 9999 --proto both
 python tools\micropot_web.py --no-collector
 ```
 
-The web UI binds `127.0.0.1` by default. If you bind it to a LAN address,
-`--token` (or `MICROPOT_WEB_TOKEN`) is now **required**; otherwise the
-process refuses to start.
+旧版 UDP/TCP 多设备日志需在注册表中设置每台的 `event_host`（真实日志源 IP）。Windows 防火墙如询问 Python 监听，只在符合你部署信任范围的专用网络配置中允许；非隔离部署应按[`OPERATIONS.md`](OPERATIONS.md#部署边界与非隔离网络)分开管理端口和蜜罐端口。
 
-Set the PSK for a device through an environment variable if you do not want
-it in `devices.json`:
+Web 远程访问与 PSK 环境变量：
 
 ```powershell
-$env:MICROPOT_PSK = "your-psk"
-$env:MICROPOT_WEB_TOKEN = "your-web-token"
+$env:MICROPOT_PSK = '设备对应PSK'
+$env:MICROPOT_WEB_TOKEN = 'Web访问口令'
 python tools\micropot_web.py --bind 0.0.0.0
 ```
 
-The log collector's terminal output uses ANSI colours only when the
-terminal is known to support them. Use `--no-color` to force plain text.
+绑定非回环地址不带 token 会拒绝启动。注册表里的 `"psk":"${MICROPOT_PSK}"` 会在服务进程环境中展开。不要把含真实 PSK 的 `devices.json` 或 `.env` 提交进仓库。
 
-## 6. Host unit tests (Docker or WSL2)
+离线部署可将开发机构建的 `web\dist` 与源码复制到运行机，只需安装 Python requirements；Node 不是运行时依赖。使用 `--static-dir <目录>` 指定非默认前端产物路径。
 
-The sources under `test/host` use `socketpair`, `<unistd.h>`, GNU make and
-OpenSSL. They do not build with native Windows toolchains. To avoid the WSL2
-VM, use the existing ESP-IDF Docker image:
+## 6. 自动化测试
+
+### Windows 原生可运行
+
+```powershell
+python -m pip install -r tools\requirements-web-dev.txt
+python -m unittest discover -s test\pc -v
+npm --prefix web ci
+npm --prefix web test
+npm --prefix web run build
+```
+
+部分 PC 测试只依赖标准库；Web 后端测试需要 dev requirements 中的 `httpx` 与 FastAPI TestClient。测试不访问真实设备。
+
+### host 单元测试：Docker 或 WSL2
+
+`test/host` 使用 `socketpair`、`<unistd.h>`、GNU make 和 OpenSSL，不支持原生 Windows MSVC 完整构建。避免启动 WSL 时可用 ESP-IDF Docker 镜像：
 
 ```powershell
 docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host
 docker run --rm -v "${PWD}:/work" -w /work espressif/idf:v6.1 make -C test/host clean
 ```
 
-Alternatively, use WSL2:
+WSL2 方式：
 
-```sh
-sudo apt update
-sudo apt install build-essential libssl-dev make
+```bash
+sudo apt update && sudo apt install build-essential libssl-dev make
 cd /mnt/c/esp/micropot-c5
 make -C test/host
 ```
 
-MSYS2 can build some of the targets, but `test_linekit` needs
-`socketpair()` and may not link. WSL2 is the supported path. Additional
-regression and hardware checks are described in
-[`TESTING.md`](TESTING.md).
+MSYS2 可能只能链接部分测试（`test_linekit` 依赖 `socketpair`），不是完整 host 套件的受支持路径。WSL2 内挂载 Windows 目录编译若遇到权限或性能问题，可复制源码到 WSL 原生文件系统测试。
 
-## 7. Shell helpers
+仅两个串口缓冲/编辑器目标可用 Visual Studio x64 Native Tools 环境配合 LLVM host Clang 原生编译，命令见 [`TESTING.md`](TESTING.md) 的 Host 单元测试章节。
 
-Only these helper scripts remain POSIX shell:
+## 7. Shell 辅助脚本
 
-- `tools/gen_host_keys.sh` — host keys are committed, so this is only
-  needed when regenerating them.
-- `tools/fingerprint_check.sh` — needs nmap; `-O` needs Npcap and an
-  Administrator shell on Windows.
-- `tools/patch_wolfssh.sh` — optional manual wrapper; normal builds run the
-  CMake implementation (`tools/patch_wolfssh.cmake`) directly.
+以下脚本为 POSIX shell，正常固件构建不需要它们：
 
-Run them from WSL2 or Git Bash. The normal build does not need either shell.
+- `tools/gen_host_keys.sh`：只有重新生成 host key 时需要；仓库已包含资源时不必运行。
+- `tools/fingerprint_check.sh`：封装 Nmap 测试；`-O` 在 Windows 需要 Npcap 与管理员权限。
+- `tools/patch_wolfssh.sh`：可选手工包装；正常 CMake 已直接执行 `patch_wolfssh.cmake`。
 
-## 8. Troubleshooting
+这些脚本可在 WSL2 或 Git Bash 中运行。Windows 跑 Nmap/爆破类工具时，只对自有和获授权的目标执行，网络无需为了蜜罐被动运行而隔离，但主动测试范围必须受控。
 
-| Symptom | Cause / fix |
+## 8. 常见问题
+
+| 症状 | 原因与处理 |
 |---|---|
-| `wolfSSH rsa-sha2-512 patch anchor is missing` | wolfSSH version drift; restore the pinned 1.4.20 version or update `tools/patch_wolfssh.cmake` |
-| `wolfSSL submodule is missing` | run `git submodule update --init --recursive` |
-| `No such file or directory: .../managed_components/...` | dependencies were deleted; run `idf.py reconfigure` |
-| `FileNotFoundError` / path too long | move the project to a short path and enable long paths |
-| `could not open port COMx` | another monitor is open, or the wrong COM port is selected |
-| no unified events | use `proto=stream`, keep `log.unified=true`, check `status.log_stream` |
-| legacy firewall prompt / events never arrive | allow Python on private networks for the legacy collector port (default 9999) |
-| `stale ts` from the control plane | two clients sent commands in the same millisecond; update the tools (monotonic ts) or retry |
-| raw `\033[...]` in collector output | terminal without VT support; use `--no-color` or Windows Terminal |
+| `wolfSSL submodule is missing` | 执行 `git submodule update --init --recursive`，确认 `third_party/wolfssl/wolfcrypt/src/random.c` 存在 |
+| `wolfSSH rsa-sha2-512 patch anchor is missing` | `managed_components` 中 wolfSSH 版本或内容漂移；恢复 1.4.20 并 `idf.py reconfigure`，不要盲目放宽锚点 |
+| `managed_components/...` 路径不存在 | 托管依赖未生成，运行 `idf.py reconfigure` |
+| CMake 报跨平台 generator/路径错误 | 删除非本机生成的 `build/`，在已激活 IDF 的 PowerShell 重试 |
+| `FileNotFoundError` / 路径过长 | 移至短路径并开启 long paths；检查 shell 工作目录 |
+| `could not open port COMx` | COM 被其他 monitor 占用、端口号错误或 USB 驱动缺失 |
+| 能 ping 主地址但 Web 离线 | 注册地址应为 `mgmt.ip`；核对控制端口、PSK 和 `ctl.admin` |
+| 无统一事件 | 核对 `proto=stream`、`log.unified=true` 与设备 `status.log_stream`；尝试“发送测试事件” |
+| 旧版事件收不到 | 检查 `log.host/port`、Windows 防火墙、网段可达与 UDP/TCP 模式一致性 |
+| `stale ts` | 多客户端旧实现时间戳冲突；重试并确认使用当前 `tools/micropotctl.py` |
+| 采集输出含原始 `\033[` | 终端不支持 ANSI，使用 `log_collector.py --no-color` 或 Windows Terminal |
 
-## 9. Isolation
+## 9. 烧录与部署责任
 
-Only run this firmware on an isolated lab network. It spoofs vendor OUIs,
-serves fake login pages and captures credentials; using it on networks you
-do not own is illegal in most jurisdictions.
+编译、烧录本身可在你的开发网络完成。设备上线后是否隔离、是否对特定网段或公网开放，取决于你的授权与威胁模型。固件会模拟身份、提供登录页并记录凭据；请务必只在获授权的网络部署，并保护管理地址、Web 控制台、PSK 和采集日志。详见 [`../SECURITY.md`](../SECURITY.md)。

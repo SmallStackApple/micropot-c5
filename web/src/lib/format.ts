@@ -48,6 +48,11 @@ export function eventSummary(event: MicroPotEvent): string {
     .join("  ") || "无附加字段";
 }
 
+export function eventTypeLabel(event: Pick<MicroPotEvent, "evt" | "proto">): string {
+  const type = event.evt || "event";
+  return event.proto && !type.startsWith(`${event.proto}.`) && !type.includes(".") ? `${event.proto}.${type}` : type;
+}
+
 export function eventTone(event: MicroPotEvent): "danger" | "warn" | "info" | "default" {
   const name = event.evt || "";
   if (/dropped|overload|fail|alert/i.test(name)) return "danger";

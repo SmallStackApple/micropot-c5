@@ -5,8 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { setToken } from "../lib/api";
+import { eventTypeLabel } from "../lib/format";
 
-const device = { name: "lab-node", host: "192.0.2.10", port: 55555, proto: "udp", online: true, logs: "logs", status: { heap_free: 131072, uptime_s: 120, sessions_active: 2 }, last_seen: 100 };
+const device = { name: "lab-node", host: "192.0.2.10", port: 55555, proto: "udp", online: true, logs: "logs", status: { version: "0.5.0", heap_free: 131072, uptime_s: 120, sessions_active: 2 }, last_seen: 100 };
 const state = { ok: true, now: 100, poll_interval: 2, devices: [device], collector: { enabled: true, routed: 42, unmatched: 0, log_root: "logs" }, alerts: [] };
 let requests: Array<{ url: string; body: Record<string, unknown> | null }>;
 let failKey = "";
@@ -33,9 +34,13 @@ function mount(path = "/") {
 }
 
 describe("operations console workflows", () => {
+  it("formats historical and short event names without duplicate prefixes", () => {
+    expect(eventTypeLabel({ proto: "telnet", evt: "telnet.connect" })).toBe("telnet.connect");
+    expect(eventTypeLabel({ proto: "system", evt: "perf" })).toBe("system.perf");
+  });
   it("keeps device registration input across background state refresh", async () => {
     const client = mount();
-    await screen.findByRole("heading", { name: /蜜罐设备运维控制台/ });
+    await screen.findByRole("heading", { name: "设备总览" });
     await userEvent.click(screen.getAllByRole("button", { name: "添加设备" })[0]);
     const name = screen.getByLabelText(/^设备名称/);
     await userEvent.type(name, "new-node");
@@ -48,6 +53,18 @@ describe("operations console workflows", () => {
     const added = requests.find(r => r.url === "/api/devices" && r.body?.name === "new-node");
     expect(added?.body?.proto).toBe("stream");
     expect(added?.body?.event_host).toBe("");
+  });
+
+  it("filters the overview device table and exposes device context", async () => {
+    const client = mount();
+    await screen.findByRole("heading", { name: "设备总览" });
+    expect(screen.getByText("0.5.0")).toBeInTheDocument();
+    const stateWithOffline = { ...state, devices: [device, { ...device, name: "lab-offline", online: false, host: "192.0.2.11" }] };
+    client.setQueryData(["state"], stateWithOffline);
+    await userEvent.click(await screen.findByRole("button", { name: "离线" }));
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("link", { name: "查看设备 lab-offline" })).toBeInTheDocument();
+    expect(within(table).queryByRole("link", { name: "查看设备 lab-node" })).not.toBeInTheDocument();
   });
 
   it("changes the device and page refresh interval", async () => {
@@ -69,12 +86,12 @@ describe("operations console workflows", () => {
   it("retains unsaved configuration when a later device write fails", async () => {
     failKey = "log.port";
     mount("/devices/lab-node/settings");
-    const host = await screen.findByLabelText(/^log.host/);
+    const host = await screen.findByLabelText(/日志目标地址.*log\.host/);
     fireEvent.change(host, { target: { value: "192.0.2.9" } });
-    fireEvent.change(screen.getByLabelText(/^log.port/), { target: { value: "10000" } });
+    fireEvent.change(screen.getByLabelText(/日志端口.*log\.port/), { target: { value: "10000" } });
     await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
     expect(await screen.findByText(/已保存 1 项；device rejected value/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^log.port/)).toHaveValue("10000");
+    expect(screen.getByLabelText(/日志端口.*log\.port/)).toHaveValue("10000");
     expect(screen.getByText("1 项待保存")).toBeInTheDocument();
     expect(screen.getByText(/网络、槽位及服务等参数将在设备重启后生效/)).toBeInTheDocument();
   });
@@ -95,7 +112,7 @@ describe("operations console workflows", () => {
     authenticated = false; mount();
     await userEvent.type(await screen.findByLabelText("访问口令"), "valid");
     await userEvent.click(screen.getByRole("button", { name: "解锁控制台" }));
-    expect(await screen.findByRole("heading", { name: /蜜罐设备运维控制台/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "设备总览" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 

@@ -1,99 +1,66 @@
-# Extending MicroPot-C5
+# 扩展开发指南
 
-The design goal is that a new brand or a new protocol is a pure add-on: no
-edits to shared core code. This document is the checklist.
+扩展前请先读 [`ARCHITECTURE.md`](ARCHITECTURE.md) 的不变量。基本原则：品牌数据属于 `components/brands/`，协议引擎可复用，事件与配置保持向后兼容，新功能必须说明资源预算与验证方法。
 
-## Add a brand
+## 新增品牌
 
-1. Create `components/brands/mp_brand_xxx/` with the same shape as an
-   existing one (`mp_brand_hikvision`, `mp_brand_router`, `mp_brand_printer`,
-   `mp_brand_linux419`).
-2. Implement `mp_brand_xxx.c`:
-   - an `mp_brand_meta_t` with `id`, vendor/model/firmware strings, the DHCP
-     `hostname` and a vendor `mac_oui` (first octet must be even);
-   - one `mp_brand_behavior_entry_t` per protocol you emulate, in the open
-     `{"proto", behavior}` table terminated by `{NULL, NULL}`;
-   - an optional `init` hook (e.g. to install the fake fs or host keys).
-3. Add the protocol behaviour structs your services define (e.g.
-   `mp_telnet_behavior.h`); brand data lives here, not in the service.
-4. List the component in `main/CMakeLists.txt` `REQUIRES` and register it in
-   `register_all()` in `main/micropot_main.c`.
-5. Add a persona entry in `components/mp_core/mp_persona.c` (id, brand id,
-   service list, hostname, optional `wire` profile).
+1. 在 `components/brands/` 新建与现有 `mp_brand_hikvision`、`mp_brand_linux419` 同结构的组件目录。
+2. 实现品牌元数据 `mp_brand_meta_t`：`id`、厂商/型号/固件字符串、hostname 和 `mac_oui`（首字节必须为偶数）。
+3. 用协议键注册行为表 `{"proto", behavior}`，以 `{NULL, NULL}` 结束；不修改共享引擎源码来塞入品牌字符串。
+4. 在可选 `init` hook 中安装文件树、伪页面或 host-key 资源，注意内存与生命周期。
+5. 将组件加入 `main/CMakeLists.txt` 的 `REQUIRES`，在 `main/micropot_main.c` 的品牌注册流程中注册。
+6. 如需作为可直接选择的内置 persona，在 `components/mp_core` 的 persona 定义中添加 id、`cfg_ns`、默认服务列表、hostname 与可选 wire profile。NVS 键命名空间受 ESP-IDF NVS 长度限制，`cfg_ns` 要短且唯一。
+7. 增加品牌一致性、wire profile 默认和配置覆盖测试，并更新 [`PERSONAS.md`](PERSONAS.md)。
 
-## Add a protocol
+## 新增协议或行为
 
-1. Copy `components/mp_ssh_banner/` as the template.
-2. Define a behaviour struct in the component's own header; the brand fills
-   it in. Never name a vendor in `mp_core` or the service.
-3. Interpret the brand data, drive the session over an `mp_conn_t`
-   (`mp_conn_recv`/`mp_conn_send`), and emit events with
-   `mp_evt_begin/str/int/bool/send`.
-4. Register legacy compatibility in `main/micropot_main.c` with
-   `mp_registry_register(mp_xxx_get_ops(), mp_bind_any(PORT))`, then expose
-   identity-independent releases with `mp_registry_register_release()`.
-5. Text protocols should build on `mp_linekit`; UDP protocols on
-   `mp_udp_listener` (pseudo-sessions included).
+1. 可参考 `components/mp_ssh_banner/` 或类似纯服务组件的目录与 CMake 结构。
+2. 在自己的头文件定义行为 struct，由品牌表填充；`mp_core` 和服务代码不得引用具体品牌名。
+3. 通过 `mp_conn_t`（`mp_conn_recv`、`mp_conn_send` 等）处理会话，使用 `mp_linekit` 处理文本行，UDP 可复用 `mp_udp_listener`。
+4. 用 `mp_evt_begin/str/int/bool/send` 发出事件。新 `evt` 名称、字段语义和单位必须写入 [`EVENTS.md`](EVENTS.md)，不能随意复用旧名表达不同含义。
+5. 需要兼容旧默认绑定时，在启动装配处注册 `mp_registry_register(mp_xxx_get_ops(), mp_bind_any(PORT))`；同时通过 `mp_registry_register_release()` 提供身份无关的 release 记录。
+6. 如果模块持有全局 socket、缓冲、锁或静态 session 状态，在完成审计前把 `multi_instance` 设为 false。监听器是 boot 生命周期，不能假设能无成本在线撤销并重建。
+7. 加入 host 单元测试与至少一类真实客户端/异常输入验证；host stub 通过不能证明 socket 阻塞、TCP 半关闭和 PASV 等实机行为。
 
-No `mp_core`/`mp_brand.h` edits are required.
+## 新增服务版本档案
 
-## Add a service version
+当共享引擎足以表达差异时，为同一稳定 implementation `id` 注册新的 `version`，并指向不可变行为数据：
 
-Reuse a protocol engine when the release differs only in data-driven exposed
-behaviour. Add an immutable behaviour blob to the behaviour-data owner and a
-`mp_service_release_t` registration with the same stable `id` and a new
-`version`. Set `.behavior` when it is not the owner's default `ops->name`
-entry. Register the reference version first; an `implementation` spec without
-`@version` resolves to the first registered release.
+- 第一个注册的 release 是省略 `@version` 时的参考实现，谨慎改变注册顺序；
+- `.behavior` 指向非默认 ops 行为表时，核对它的生命周期为编译期静态数据；
+- 只有确认模块全部全局状态可安全重复后，才设置 `multi_instance`；
+- 如果新版本差异涉及加密套件、握手状态机、解析规则或超时，需要修改协议引擎并写测试，不能只改 banner；
+- 文档必须明确“行为档案”覆盖哪些字段，不声称复现上游所有实现或漏洞。见 [`CONFIGURATION.md`](CONFIGURATION.md#自定义身份与服务目录)。
 
-Set `multi_instance` only after auditing all module-global state. Listener
-configuration is boot-lifetime: there is no generic unlisten/drain path, so
-changes remain reboot-applied. A version profile must not claim upstream
-protocol or vulnerability fidelity that the shared engine does not implement;
-add engine-level behaviour and regression tests when those differences matter.
+## 新增 persona 或地址组合
 
-## Add a persona / virtual IP
+- 内置 persona：在 `mp_core` 的 persona 表添加 id、brand、`cfg_ns`、参考服务与 `minimal_service` 规则。
+- 动态自定义组合：优先复用 `u1`..`u4` 的 provider/preset 机制，而不是新增硬编码槽位。
+- 虚拟地址：通过 `vdev1..7.ip/persona` 绑定，核对地址冲突、DHCP 冲突、默认接口和 wire profile packet-engine 要求。
+- 新组合上线前执行 `schema` 与 `instances` 分页检查，确认最终监听器符合预期，并验证旧 `personas` 返回结构兼容。
 
-Add the persona to `s_personas` in `components/mp_core/mp_persona.c` with its
-brand id, service list, hostname and optional wire profile. Also assign a
-short unique `cfg_ns` (NVS keys are limited to 15 characters) and the service
-retained by `minimal_service`. Select it as the primary with Kconfig or the
-runtime `persona` key. For an alias, assign its id to a `vdev1..7.persona` key
-and configure the matching `.ip`; aliases require a packet-engine wire profile
-and a reboot.
+## 新增 wire profile
 
-Services carry `mp_bind_t {vaddr, port}` and the registry creates the required
-per-IP instances. See [`PERSONAS.md`](PERSONAS.md) for runtime behaviour and
-current alias limitations.
+在 packet engine 附近定义参数块和 `mp_wprof_t`，启动时注册，再由 persona 或 `<ns>.wire` 引用。要求：
 
-## Add a wire profile
+- 与品牌应用数据解耦，不为某个厂商硬改共享默认值；
+- 区分“参数预设”（TTL、窗口等）与“TCP 语义改变”（状态机、PAWS、重传逻辑等）；后者必须实现代码并写报文测试；
+- 明确 per-persona 参数与 per-vdev 状态边界，避免多个虚拟 IP 共享 ISN 或 IP-ID 计数器；
+- 用目标系统参考流量建立基线，并通过 `nmap` 之外的逐字段差分，不只追求一个 OS 标签。
 
-Define the parameter block and `mp_wprof_t` next to the packet engine (see
-`mp_wprof_linux419`), register the profile in `register_all()` and reference
-its id from a persona or a scoped `<ns>.wire` override. Keep the wire profile
-independent of brand data. stack419 resolves parameters per persona and keeps
-ISN/IP-ID state per virtual device, so a new parameter preset does not require
-service or brand changes. If the target needs different TCP semantics rather
-than different values, implement and validate those semantics explicitly;
-do not claim a new OS fingerprint from parameter changes alone.
+## 新增配置键
 
-## Add a configuration key
+在拥有该功能的组件中注册 `mp_cfg_key_t`：
 
-Register an `mp_cfg_key_t` in the component that owns the setting. Validation,
-NVS persistence, audit events, control-channel access and serial CLI access
-come from `mp_cfg`. Use `mp_cfg_parse()` for text input instead of ad-hoc
-`strtoul` conversions. Fill the scope/group/description/range/options and
-advanced/dangerous metadata so `schema` clients can render the setting. Mark
-keys `needs_reboot` when listeners or network state cannot be rebuilt safely
-in place, and supply an `on_change` hook for live settings. Persona-scoped
-keys use `mp_persona_cfg_key()` and the helpers in `mp_persona_cfg.h`.
+1. 写类型/范围校验，使用 `mp_cfg_parse()` 等共享解析器，不手写不完整的 `strtoul` 转换。
+2. 填写 `scope`、`group`、`description`、范围、选项、`advanced`、`dangerous` 等元数据，让 `schema` 客户端（包括 Web）正确分类显示。
+3. 明确 live 或 `needs_reboot`：监听器、netif 或无法安全在线重建的状态必须标重启生效；live 键提供正确 `on_change` 与并发同步。
+4. 密码、PSK、凭据标敏感并确保 list/schema、审计事件、串口历史与错误日志中遮罩。
+5. 测试默认值、空字符串继承、非法输入、NVS 重启恢复、旧配置迁移和部分保存失败。
 
-## Conventions
+## 命名、代码与文档约定
 
-- Formatting: `.clang-format` (Linux braces, 4-space indent, 80 columns).
-- Component names describe role, not vendor software: `mp_http_ui` (vendor
-  management pages), `mp_apache` (Apache-style daemon), `mp_ssh_banner`
-  (banner harvester), `mp_ssh_server` (real SSH transport).
-- Event `proto`/service names are part of the wire schema: keep them stable
-  when renaming components, and update `docs/` plus the README when the
-  schema changes.
+- C 格式遵循根目录 `.clang-format`（Linux 大括号、4 空格、80 列）；提交前对改动 C 文件运行格式化检查而不是格式化无关目录。
+- 组件名描述角色而不是伪装目标，例如 `mp_http_ui`、`mp_apache`、`mp_ssh_banner`。
+- 公开事件名、配置键、NVS namespace 和 API 路径是稳定接口。重命名时提供兼容或迁移路径，并在 [`../CHANGELOG.md`](../CHANGELOG.md) 记录。
+- 文档中的命令必须能在声明的 shell 和平台执行；新增依赖同步更新 `requirements*.txt`、`package.json`/lock 与 [`TESTING.md`](TESTING.md)。

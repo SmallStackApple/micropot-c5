@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 const base = process.argv[2] || 'http://127.0.0.1:8086';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'Use isolated local fixtures');
 const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const profile = path.resolve('.taste-skill/chrome-runtime');
-const shots = path.resolve('.taste-skill/shots/runtime');
+const profile = path.resolve(process.env.MICROPOT_REVIEW_PROFILE || '.taste-skill/chrome-runtime');
+const shots = path.resolve(process.env.MICROPOT_REVIEW_SHOTS || '.taste-skill/shots/runtime');
 fs.mkdirSync(shots, { recursive: true });
 const child = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 let ws;
@@ -53,13 +53,12 @@ try {
   };
   const overflow = async label => {
     const result = await evaluate(`(() => { const width = document.documentElement.clientWidth; return { overflow: document.documentElement.scrollWidth > width, spills: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > width + 1 && !e.closest('.table-scroll')).slice(0, 12).map(e => ({ tag: e.tagName, class: e.className, right: e.getBoundingClientRect().right, width: e.getBoundingClientRect().width })) }; })()`);
-    if (result.overflow) console.log(await evaluate(`JSON.stringify({width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,items:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right > document.documentElement.clientWidth+0.5).slice(0,20).map(e=>({tag:e.tagName,class:String(e.className),right:e.getBoundingClientRect().right,overflow:getComputedStyle(e).overflowX,transform:getComputedStyle(e).transform}))})`));
     assert.equal(result.overflow, false, `Document overflow: ${label}: ${JSON.stringify(result.spills)}`);
   };
   const shot = async label => { const { data } = await S('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }); fs.writeFileSync(path.join(shots, label + '.png'), Buffer.from(data, 'base64')); };
   const key = async (key, modifiers = 0) => { await S('Input.dispatchKeyEvent', { type: 'keyDown', key, modifiers }); await S('Input.dispatchKeyEvent', { type: 'keyUp', key, modifiers }); };
   await S('Page.enable'); await S('Runtime.enable'); await S('Network.enable');
-  const routes = [['overview', '/', '蜜罐设备运维控制台'], ['running', '/devices/lab-linux', '性能趋势'], ['logs', '/devices/lab-linux/logs', '事件日志'], ['slots', '/devices/lab-linux/slots', '地址槽位'], ['settings', '/devices/lab-linux/settings', '日志采集']];
+  const routes = [['overview', '/', '设备总览'], ['running', '/devices/lab-linux', '性能趋势'], ['logs', '/devices/lab-linux/logs', '事件日志'], ['slots', '/devices/lab-linux/slots', '地址槽位'], ['settings', '/devices/lab-linux/settings', '日志采集']];
   for (const width of [1440, 1024, 820, 768, 390, 320]) {
     await S('Emulation.setDeviceMetricsOverride', { width, height: width < 600 ? 844 : 900, deviceScaleFactor: 1, mobile: width < 600 });
     for (const [name, route, text] of routes) {
@@ -69,7 +68,7 @@ try {
       await evaluate('document.fonts.ready.then(() => true)');
       if (name === 'running') await wait(`document.querySelector('.recharts-surface') !== null`);
       if (name === 'logs') await wait(`document.querySelector('.events-table') !== null`);
-      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      await evaluate('new Promise(resolve => setTimeout(resolve, 260))');
       await overflow(`${width} ${name}`);
       await shot(`${width}-${name}`);
       if (width === 320 && name === 'overview') {
@@ -106,7 +105,7 @@ try {
   await S('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await S('Page.navigate', { url: base + '/' });
   await wait(`document.querySelector('.overview-heading') !== null`);
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.overview-hero')).opacity`), '1');
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.route-enter')).opacity`), '1');
   assert.deepEqual(errors, [], 'Browser request/runtime errors');
   console.log('PASS keyboard, mobile menu, dialogs, task snapshot, reduced motion; no browser errors');
 } finally {

@@ -2,6 +2,7 @@
   "name": "micropot-operations-console",
   "version": "2.0.0",
   "private": true,
+  "license": "LicenseRef-MITNC-1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

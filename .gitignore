@@ -18,9 +18,4 @@ test/host/test_*
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
-.taste-skill/chrome-*/
-.taste-skill/gate/
-.taste-skill/shots/
-.taste-skill/consistency/
-.taste-skill/layout/
-.taste-skill/perf.json
+.taste-skill/

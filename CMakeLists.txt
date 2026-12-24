@@ -1,5 +1,5 @@
 # MicroPot-C5 — ESP32-C5 resource-constrained multi-virtual-device honeypot
-# Phase 1: single IP hosting brand-driven honeypot services + JSON logging.
+# Multi-virtual-device ESP32-C5 honeypot with unified management and JSONL events.
 cmake_minimum_required(VERSION 3.16)
 
 # Brand behaviour modules live under components/brands/ so they stay grouped.

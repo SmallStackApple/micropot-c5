@@ -1,212 +1,206 @@
 # MicroPot-C5
 
-MicroPot-C5 is a resource-constrained, multi-virtual-device honeypot for the
-ESP32-C5 (module N16R8: 16 MB flash + 8 MB PSRAM). It presents brand-coherent
-network services on one primary IPv4 address and optional virtual-device
-aliases, while streaming structured JSON events to a PC collector.
+MicroPot-C5 是一个面向资源受限 ESP32-C5 的多虚拟设备蜜罐项目。它在一块 N16R8 模组（16 MB flash、8 MB PSRAM）上组合品牌应用行为、协议实现和 L3/L4 线行为，把多个 IPv4 身份映射到同一物理接口，并通过认证管理流把 JSONL 事件发送到 PC 管理端。
 
-> **Use only on your own isolated lab network.** The firmware spoofs device
-> identities, serves fake login pages and captures submitted credentials.
+项目可用于实验网络、内部欺骗网络以及**经过授权**的其他部署环境。隔离网络是一种常见选择，不是蜜罐运行的硬性前提。它模拟设备身份、提供伪登录页面并记录凭据，部署前应阅读 [`SECURITY.md`](SECURITY.md) 和 [`docs/OPERATIONS.md`](docs/OPERATIONS.md#部署边界与非隔离网络)。
 
-## Features
+> **用途边界：** 只在你拥有或获得明确授权的网络与主机上部署蜜罐和主动测试。模拟凭据与收集到的凭据应按敏感日志处理。
 
-- HIKVISION camera, TP-LINK router, HP printer and generic Linux 4.19 presets
-- Four additional independent custom-persona slots (`u1`..`u4`)
-- Identity-independent service catalog with versioned Apache, OpenSSH,
-  Dropbear, vsftpd and device-specific behaviour profiles
-- Multiple instances of the same service kind on independent ports, with
-  bounded per-persona slots and global resource limits
-- Telnet, HTTP, FTP, banner-only SSH and real SSH-2.0 services
-- WiFi station, W5500 SPI Ethernet, or both interfaces concurrently
-- Up to eight virtual IPv4 devices on the default interface MAC
-- Independent persona and TCP/IP wire-profile selection per virtual device
-- Per-interface WiFi/Ethernet MACs plus persona-controlled primary exposure
-- Runtime configuration through NVS, a signed control channel or serial CLI
-- Per-persona recommended/minimal/full presets, service/identity overrides and
-  independently selectable stack419 fingerprint profiles
-- One HMAC-authenticated TCP stream per device for management plus JSONL events,
-  with legacy UDP/TCP collection and an integrated multi-device operations UI
-  with live health, performance history and per-device journals
-- Host unit tests and hardware-oriented fingerprint/golden regression tools
+## 当前支持范围
 
-## Documentation
+| 项目 | 当前支持 | 备注 |
+|---|---|---|
+| 硬件 | ESP32-C5 N16R8（16 MB flash + 8 MB PSRAM） | 部分内存预算基于该容量 |
+| 网络接口 | Wi-Fi STA、W5500 SPI 以太网，或两者并发 | W5500 引脚必须按实际板卡配置 |
+| 内置身份 | HIKVISION 摄像机、TP-LINK 路由器、HP 打印机、`linux-419` | 支持运行时覆盖和模板组合 |
+| 自定义身份 | `u1`..`u4` 四个槽位 | 可跨品牌组合协议行为，重启生效 |
+| 虚拟地址 | 默认接口上 1 个主地址 + 最多 7 个 IPv4 别名 | 同一物理接口上的别名共享 MAC |
+| 协议与实现 | Telnet、HTTP、FTP、banner SSH、wolfSSH SSH-2.0 | 支持版本行为档案和多实例 |
+| 线行为 | lwIP 与 `stack419` Linux 4.19 定向行为引擎 | 仅 `linux419` 为当前已定义线行为档案 |
+| 管理与日志 | 签名 UDP/TCP 控制、认证 TCP 统一事件流、串口恢复 CLI、Web 控制台 | 管理流鉴权但非 TLS 加密 |
+| 开发环境 | ESP-IDF **6.1**（锁定组件环境为 6.1.1）、Python 3.10+、Node.js 22+ | Node 仅构建前端时需要 |
 
-- [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — run, configure, collect events and manage devices
-- [`docs/PERSONAS.md`](docs/PERSONAS.md) — brands, virtual devices and Linux 4.19 behaviour
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — component layering, transport and event model
-- [`docs/MEMORY.md`](docs/MEMORY.md) — SRAM/PSRAM/flash budgets and allocation policy
-- [`docs/TESTING.md`](docs/TESTING.md) — host tests, golden regression and hardware validation
-- [`docs/EXTENDING.md`](docs/EXTENDING.md) — add a brand, protocol, persona or wire profile
-- [`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md) — native Windows build, flash and WSL2 tests
-- [`docs/ROADMAP.md`](docs/ROADMAP.md) — completed baseline and remaining work
+## 已知限制
 
-## Architecture
+这些限制比功能数量更重要：
 
-```
- device slots                  service release catalog
-+-------------------+         +---------------------------+
-| identity + wire   |         | implementation + version  |
-| + service slots   |-------->| telnet / HTTP / FTP / SSH |
-+-------------------+         | brand-agnostic engines    |
-                              +-------------+-------------+
-                                            |
-                                  +---------v----------+
-                                  | mp_core / mp_xport |
-                                  | registry + budgets |
-                                  +---------+----------+
-                                            |
-                               +------------+------------+
-                               |                         |
-                         lwIP sockets             stack419 engine
-                               |                         |
-                               +------------+------------+
-                                            |
-                                      ESP32-C5 WiFi / W5500
+- 同一物理接口上的虚拟 IP 共享一个 MAC；不同品牌混用只产生一致性警告，不能被伪装成独立物理设备。
+- 基于 `esp_http_server`/lwIP 的厂商 `mp_http_ui` 页面只服务主地址；别名服务依赖 packet-engine 路径。
+- 假文件系统当前只读，上传内容不会形成真实持久文件；UDP 应用服务尚未形成完整品牌实现。
+- 服务版本档案（如 Apache、OpenSSH）只描述当前共享引擎能提供的差异，不承诺完整复现上游版本或其漏洞。
+- 人格时钟与文件时间仍是简化模型，跨虚拟身份可能被时序、共享状态和负载串扰关联。
+- 管理通道没有 TLS；公网或非受信链路管理必须额外保护管理地址与传输路径。
+- 固件没有因此获得“抗识别”保证。默认配置完成的是行为模拟，不替代差分测试、指纹验证和负载实验。
 
- services --> mp_log event bus --authenticated TCP--> micropot_web.py
-                              (management replies share the same connection)
- Legacy: mp_log --UDP/TCP--> log_collector.py (log.unified=false)
-```
+更完整的人格限制见 [`docs/PERSONAS.md`](docs/PERSONAS.md#当前限制)。
 
-Most protocol services run on `mp_xport` and contain no vendor response data;
-the primary-only `mp_http_ui` server is the documented transport exception.
-Brands publish open, protocol-keyed behaviour tables and the event bus remains
-protocol-agnostic. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the
-component inventory and invariants.
+## 最短运行路径
 
-## Prerequisites
+以下流程以“统一通道（管理与事件共用 TCP）”为默认路径。
 
-- ESP-IDF **v6.1** (locked)
-- Python 3.10+ for PC-side tools. The collector and CLI use only the standard
-  library; the integrated web console also requires FastAPI and Uvicorn from
-  [`tools/requirements-web.txt`](tools/requirements-web.txt).
-- Node.js 22+ and npm for rebuilding the local React operations console under
-  `web/`.
-- An ESP32-C5 N16R8 board for firmware and hardware validation
-
-On the original Linux development machine, ESP-IDF is activated with:
+### 1. 获取源码与子模块
 
 ```sh
-source /home/xiaoboluo/.espressif/tools/activate_idf_v6.1.sh
+git clone --recursive https://github.com/SmallStackApple/micropot-c5.git
+cd micropot-c5
 ```
 
-On Windows, use the ESP-IDF 6.1 PowerShell environment and follow
-[`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md).
+从旧克隆开始时执行 `git submodule update --init --recursive`。wolfSSL 固定在 `third_party/wolfssl` 子模块中，wolfSSH 是托管组件；CMake 配置阶段会检查并应用 wolfSSH 兼容补丁。
 
-## Build and flash
+### 2. 配置、编译并烧录
+
+先按 ESP-IDF 官方方式激活 **ESP-IDF 6.1** 环境（使 `idf.py` 在 shell 中可用），不要照搬其他机器的个人安装路径。
 
 ```sh
-idf.py set-target esp32c5     # first time only
-idf.py build
+idf.py set-target esp32c5
 idf.py menuconfig
-idf.py -p /dev/ttyACM0 flash monitor
+idf.py build
+idf.py -p <串口> flash monitor
 ```
 
-Set at least the network interface, WiFi credentials when used, management
-address/PSK and primary persona under *MicroPot-C5 honeypot*. A separate
-collector address is needed only for legacy `log.unified=false` mode. On
-Windows, replace the serial device with the board's
-COM port, for example `idf.py -p COM5 flash monitor`.
+Windows 示例为 `idf.py -p COM5 flash monitor`，完整步骤见 [`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md)。
 
-wolfSSL is pinned as a Git submodule at `third_party/wolfssl`; wolfSSH remains
-an ESP-IDF managed component. After cloning, initialize the submodule with
-`git submodule update --init --recursive`, then run `idf.py build`. The CMake
-configure step applies `tools/patch_wolfssh.cmake`. If `managed_components/`
-is deleted, run `idf.py reconfigure`.
+在 *MicroPot-C5 honeypot* 菜单中至少确认：
 
-## Network interfaces and W5500
+1. 网络方式与 Wi-Fi 凭据，或 W5500 的实际 GPIO、IP/DHCP 设置；
+2. 管理地址 `mgmt.ip`、控制端口与**非默认 PSK**；
+3. 主身份 `persona`；
+4. 使用统一通道时保持 `log.unified=true`，无需设置独立采集器地址。
 
-The default build remains WiFi-only. Under *MicroPot-C5 honeypot → Network*:
+串口正常上线会打印类似信息：
 
-- Enable **W5500 SPI Ethernet support** and select the **default interface**.
-- For W5500-only operation, disable WiFi support. For concurrent operation,
-  compile both interfaces and optionally enable **Expose the primary persona
-  on both physical interfaces**.
-- WiFi and W5500 have independent DHCP/static-IP settings. Two physical
-  interfaces must never have the same IP or MAC address.
-- Virtual-device and management aliases stay on the default interface.
+```text
+honeypot online at 192.168.1.100
+```
 
-W5500 pins are Kconfig values, not board assumptions. The initial values are
-only example wiring for ESP32-C5: SPI host `1` (`SPI2_HOST`), SCLK `6`, MISO
-`5`, MOSI `7`, CS `4`, INT `3`, RST `2`, at 20 MHz. Change them to match the
-actual board. Set INT or RST to `-1` when unconnected; INT `-1` enables
-polling. Use 3.3 V logic and a common ground, and follow the module's own power
-requirements.
+`Ctrl+]` 退出 IDF Monitor。管理地址与蜜罐主地址默认分离，注册 Web 设备时填写**管理地址**，测试蜜罐服务时使用蜜罐主地址或别名。
 
-Runtime keys `net.wifi_on`, `net.eth_on`, `net.default` (`wifi`/`w5500`) and
-`net.scope` (`default`/`both`) take effect after reboot and can only enable
-support compiled into the firmware. `net.wifi_mac` and `net.eth_mac` override
-individual MACs; legacy `net.mac` applies to the default interface only.
-See [`docs/OPERATIONS.md`](docs/OPERATIONS.md#network-interfaces).
+### 3. 启动 PC 管理端
 
-The W5500 driver is the pinned official `espressif/w5500` component (2.0.0),
-required by ESP-IDF 6.1 rather than built into `esp_eth` itself.
+需要 Python 3.10+、FastAPI、Uvicorn，以及用于构建前端一次性的 Node.js 22+。
 
-## Quick start
-
-1. Start the integrated operations console on a PC attached to the same
-   isolated LAN (edit the device addresses and PSKs first). The example registry
-   uses `proto=stream`, so management and logs share each device's control port:
-
-   ```sh
-    cp tools/devices.example.json tools/devices.json
-    python3 -m pip install -r tools/requirements-web.txt
-    npm --prefix web ci
-    npm --prefix web run build
-    python3 tools/micropot_web.py --no-collector
-   ```
-
-   On Windows, use `copy` and `python`. This starts the web UI on
-   `127.0.0.1:8080`; `--no-collector` suppresses the unused legacy port-9999
-   listener but retains unified JSONL journaling. Device status refreshes every
-   2 seconds by default; use the top-bar selector for 1, 2, 5 or 10 seconds. The
-   startup default can be set with `--poll-interval 5` or `MICROPOT_POLL_INTERVAL`.
-   Old firmware always uses the legacy collector. For capture-only use with new
-   firmware, set `log.unified=false` and run
-   `python3 tools/log_collector.py --host 0.0.0.0 --port 9999 --proto both`.
-
-2. Configure and flash the firmware. The serial log reports the primary IP:
-
-   ```text
-   honeypot online at 192.168.1.100
-   ```
-
-3. Generate a basic interaction:
-
-   ```sh
-   python3 tools/mock_client.py --host 192.168.1.100 --persona camera --mode all
-   ```
-
-4. Watch current health, trends and recent events in the web UI's running
-   centre. Raw JSONL is under `logs/micropot-YYYYMMDD.jsonl`, with
-   device-isolated copies under `logs/devices/<name>/`.
-
-Runtime configuration, virtual-device aliases and the management web UI are
-covered in [`docs/OPERATIONS.md`](docs/OPERATIONS.md). Service behaviour and
-real-tool examples are in [`docs/PERSONAS.md`](docs/PERSONAS.md) and
-[`docs/TESTING.md`](docs/TESTING.md).
-
-## Test
+Linux / macOS：
 
 ```sh
-python -m unittest discover -s test/pc -v  # native PC tool tests
-make -C test/host                         # pure firmware component tests
+cp tools/devices.example.json tools/devices.json
+python3 -m pip install -r tools/requirements-web.txt
+npm --prefix web ci
+npm --prefix web run build
+python3 tools/micropot_web.py --no-collector
 ```
 
-The host tests use POSIX sockets and OpenSSL. Run them in WSL2 on Windows.
-They do not replace on-device build, fingerprint, load or golden regression
-checks; see [`docs/TESTING.md`](docs/TESTING.md).
+Windows PowerShell 使用 `copy` 代替 `cp`、`python` 代替 `python3`。
 
-## Repository layout
+打开 `http://127.0.0.1:8080`。先编辑 `tools/devices.json`，或在控制台点击“添加设备”：
 
-| Path | Contents |
+- `name`：本地显示名；
+- `host` 与 `port`：设备**管理地址和控制端口**（默认示例端口 `55555`）；
+- `proto`：`stream`（推荐）；
+- `psk`：与设备 `ctl.psk` 一致；
+- `logs`：PC 日志根目录。
+
+`--no-collector` 只关闭旧版 UDP/TCP 监听，统一流的接收、回放和 JSONL 写入仍会运行。也可以不加该参数而启用兼容采集监听，详见运维文档。
+
+### 4. 生成第一条可观察事件
+
+在 PC 上对蜜罐主地址运行示例客户端：
+
+```sh
+python3 tools/mock_client.py --host 192.168.1.100 --persona camera --mode all
+```
+
+随后检查：
+
+- “设备总览”中的在线状态和内存/会话数据；
+- 设备的“运行状态”页与“发送测试事件”；
+- “事件日志”页和 JSONL/CSV 导出；
+- 本地 `logs/micropot-YYYYMMDD.jsonl` 与 `logs/devices/<设备名>/`。
+
+旧固件或 `log.unified=false` 需要独立采集器；命令与多设备 `event_host` 归属规则见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
+
+## Web 控制台
+
+控制台是本地部署的 React + FastAPI 应用，运行时不依赖 CDN 或 Node 进程：
+
+- **设备总览**：在线、会话、归档事件与未归属事件摘要，设备筛选/搜索及状态表。
+- **运行状态**：管理快照、CPU/内存/温度/会话、性能历史、地址槽位与最近事件。
+- **事件日志**：增量读取、协议与内容筛选、暂停跟随、JSONL/CSV 导出和完整事件详情。
+- **槽位与服务**：地址与身份绑定、参考模板、自定义服务、附加槽位和解析后的实例表。
+- **系统设置**：日志、性能、网络、凭据配置，部分写入失败保留未保存项，高风险操作需确认。
+
+绑定非回环 Web 地址时必须提供 `--token` 或 `MICROPOT_WEB_TOKEN`。离线部署只需构建好的 `web/dist`、Python 运行依赖及后端源码，不需在运行机上安装 Node。部署和恢复细节见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md#启动-web-控制台)。
+
+## 架构概览
+
+```text
+persona（身份 / 服务）       service release catalog（实现 / 版本）
+         \                         /
+          device slots + listener resolution
+                    |
+              mp_core / mp_xport
+         会话预算、地址绑定、配置与品牌注册
+             /                 \
+       lwIP sockets          stack419 引擎
+            \                 /
+        ESP32-C5 Wi-Fi / W5500
+
+mp_log → 认证 TCP 统一流 → micropot_web.py → JSONL / Web API / 告警
+                （管理请求与响应共用该连接）
+
+旧版兼容：mp_log → UDP/TCP → log_collector.py
+```
+
+协议服务通过 `mp_xport` 运行，品牌数据与协议引擎分离；事件总线不依赖具体协议。细节见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+
+## 验证
+
+无需硬件或第三方 Python 包的 PC 测试：
+
+```sh
+python -m unittest discover -s test/pc -v
+```
+
+完整后端测试（安装测试依赖）与前端测试：
+
+```sh
+python -m pip install -r tools/requirements-web-dev.txt
+python -m unittest discover -s test/pc -v
+npm --prefix web ci
+npm --prefix web test
+npm --prefix web run build
+```
+
+POSIX host 单元测试：
+
+```sh
+make -C test/host
+```
+
+host 测试需要 GCC、GNU make、POSIX socket 和 OpenSSL，Windows 上建议 WSL2 或 ESP-IDF Docker 镜像。**host、API 或浏览器检查通过都不等于固件射频、指纹或高负载行为通过。**完整的自动化与实机矩阵见 [`docs/TESTING.md`](docs/TESTING.md)。
+
+## 仓库结构
+
+| 路径 | 内容 |
 |---|---|
-| `components/` | Core services, protocol interpreters and support modules |
-| `components/brands/` | Brand behaviour tables, web pages, fake files and host keys |
-| `main/` | Boot sequence, Kconfig and component dependencies |
-| `tools/` | Collector, management clients, mock attacker and validation helpers |
-| `test/host/` | Hardware-independent unit tests |
-| `docs/` | Operations, architecture, validation and extension guides |
+| `components/` | 核心、协议引擎、身份、网络、日志与管理组件 |
+| `components/brands/` | 品牌行为数据、伪页面/文件与 host key 资源 |
+| `main/` | Kconfig、组件依赖与启动顺序 |
+| `web/` | React/TypeScript 运维控制台 |
+| `tools/` | Web 后端、采集器、签名 CLI、模拟客户端与验证工具 |
+| `test/host/` | 无硬件 host 单元测试 |
+| `test/pc/` | 后端/协议回归、Web API 测试与离线 UI 夹具 |
+| `docs/` | 运维、配置、事件、架构、验证与研究文档 |
 
-Generated `build/`, `managed_components/`, local `sdkconfig`, logs and device
-secrets are intentionally excluded from version control.
+## 文档与开发入口
+
+- [文档索引](docs/README.md)（按任务组织的完整入口）
+- [运维与部署](docs/OPERATIONS.md)
+- [配置参考](docs/CONFIGURATION.md) · [事件参考](docs/EVENTS.md)
+- [参与开发](CONTRIBUTING.md) · [安全说明](SECURITY.md)
+- [路线图](docs/ROADMAP.md) · [变更记录](CHANGELOG.md)
+
+## 许可证
+
+项目原创内容采用 **MIT + NO CLAUDE License（MITNC-1.0）**，完整文本见 [`LICENSE`](LICENSE)，SPDX 标识为 `LicenseRef-MITNC-1.0`。该许可证不是标准 MIT，包含针对 Anthropic 及其排除方使用范围的具体限制和传导条款。
+
+`third_party/`、ESP-IDF 托管组件和其他第三方文件继续遵循各自的许可证，本仓库许可证不改变其授权。
