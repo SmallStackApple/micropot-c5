@@ -1,5 +1,7 @@
 # MicroPot-C5
 
+[![CI](https://github.com/SmallStackApple/micropot-c5/actions/workflows/ci.yml/badge.svg)](https://github.com/SmallStackApple/micropot-c5/actions/workflows/ci.yml)
+
 MicroPot-C5 是一个面向资源受限 ESP32-C5 的多虚拟设备蜜罐项目。它在一块 N16R8 模组（16 MB flash、8 MB PSRAM）上组合品牌应用行为、协议实现和 L3/L4 线行为，把多个 IPv4 身份映射到同一物理接口，并通过认证管理流把 JSONL 事件发送到 PC 管理端。
 
 项目可用于实验网络、内部欺骗网络以及**经过授权**的其他部署环境。隔离网络是一种常见选择，不是蜜罐运行的硬性前提。它模拟设备身份、提供伪登录页面并记录凭据，部署前应阅读 [`SECURITY.md`](SECURITY.md) 和 [`docs/OPERATIONS.md`](docs/OPERATIONS.md#部署边界与非隔离网络)。
@@ -177,6 +179,8 @@ make -C test/host
 ```
 
 host 测试需要 GCC、GNU make、POSIX socket 和 OpenSSL，Windows 上建议 WSL2 或 ESP-IDF Docker 镜像。**host、API 或浏览器检查通过都不等于固件射频、指纹或高负载行为通过。**完整的自动化与实机矩阵见 [`docs/TESTING.md`](docs/TESTING.md)。
+
+GitHub Actions 在推送到 `main` 和 Pull Request 时运行 PC Python（3.10 / 3.12）、POSIX host、前端、Chromium、文档链接和 ESP-IDF v6.1 固件编译任务，配置位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。文档链接检查也可本地离线执行：`python3 tools/check_docs.py`。
 
 ## 仓库结构
 

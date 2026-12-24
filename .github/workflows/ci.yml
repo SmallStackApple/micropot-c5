@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pc-tests:
+    name: PC tools and backend (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: tools/requirements-web-dev.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-web-dev.txt
+
+      - name: Run Python regression tests
+        run: |
+          python -m unittest discover -s test/pc -v
+          python -m compileall -q tools
+
+  host-tests:
+    name: Firmware host unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libssl-dev make
+
+      - name: Run host unit tests
+        run: |
+          make -C test/host
+          make -C test/host clean
+
+  web-tests:
+    name: Console unit tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm --prefix web ci
+
+      - name: Test, typecheck and build console
+        run: |
+          npm --prefix web test -- --reporter=dot
+          npm --prefix web run typecheck
+          npm --prefix web run build
+
+  browser-tests:
+    name: Console Chromium workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/requirements-web.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install build and runtime dependencies
+        run: |
+          python -m pip install -r tools/requirements-web.txt
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: Check routes, responsiveness, keyboard and motion
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          MICROPOT_REVIEW_PROFILE: /tmp/micropot-review-profile
+          MICROPOT_REVIEW_SHOTS: /tmp/micropot-review-shots
+        run: |
+          test -x "$CHROME_PATH" || (echo "Chrome not found at $CHROME_PATH" && exit 1)
+          python test/pc/serve_web_review.py > /tmp/micropot-review-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for i in $(seq 1 50); do
+            if curl --fail --silent http://127.0.0.1:8086/api/state > /dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$ready" -ne 1 ]; then
+            cat /tmp/micropot-review-server.log
+            exit 1
+          fi
+          node test/pc/check_web_browser.mjs http://127.0.0.1:8086
+
+  docs-tests:
+    name: Documentation links and anchors
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Markdown links
+        run: python tools/check_docs.py
+
+
+  firmware-build:
+    name: ESP-IDF firmware build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: espressif/idf:v6.1
+    steps:
+      - name: Check out repository and pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure ESP-IDF target and build firmware
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          idf.py set-target esp32c5
+          idf.py build
+          idf.py size

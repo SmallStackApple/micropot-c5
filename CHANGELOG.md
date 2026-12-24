@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 持续集成
+
+- 新增 GitHub Actions CI：Python 3.10/3.12 回归、POSIX host 测试、前端测试与构建、Chromium 多分辨率检查、Markdown 链接检查及 ESP-IDF v6.1 固件编译。
+
 ### 控制台
 
 - 总览改为设备状态优先的紧凑表格与运行摘要，设备详情、日志和配置继续保留原有路由与 API。

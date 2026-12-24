@@ -248,6 +248,7 @@ Git 提交：
 
 - 相对 Markdown 链接与锚点核对；
 - 文档命令与当前 CLI `--help`、源码参数核对；
+- `python3 tools/check_docs.py`（本地离线验证项目文档链接与标题锚点）；
 - `git diff --check`。
 
 纯 Web 改动至少运行 `test`、`typecheck`、`build` 与浏览器夹具检查；不把固件测试结果写成已重跑。文档引用仓库历史测量值时必须标明是历史参考，不伪装为当前提交实测。
