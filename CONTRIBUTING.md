@@ -13,7 +13,7 @@
 ## 开发环境
 
 - 固件：ESP-IDF **6.1**（当前锁定测量版本为 6.1.1），目标 `esp32c5`。
-- PC 工具：Python **3.10+**；Web 后端依赖见 `tools/requirements-web*.txt`。
+- PC 工具与 Web 后端：Python **3.11+**（FastAPI 0.165.1 要求 `>=3.11`）；依赖见 `tools/requirements-web*.txt`。
 - 前端：Node.js **22+** 与 npm，工作目录为 `web/`。
 - 初始化子模块：
 

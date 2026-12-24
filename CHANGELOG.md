@@ -6,7 +6,8 @@
 
 ### 持续集成
 
-- 新增 GitHub Actions CI：Python 3.10/3.12 回归、POSIX host 测试、前端测试与构建、Chromium 多分辨率检查、Markdown 链接检查及 ESP-IDF v6.1 固件编译。
+- 新增 GitHub Actions CI：Python 3.11/3.12 回归、POSIX host 测试、前端测试与构建、Chromium 多分辨率检查、Markdown 链接检查及 ESP-IDF v6.1 固件编译。
+- 将项目 Python 下限明确为 3.11（匹配 FastAPI 0.165.1 的 `Requires-Python >=3.11`），并发布固定 wolfSSL 子模块提交以便干净检出。
 
 ### 控制台
 

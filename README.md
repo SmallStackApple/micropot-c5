@@ -20,7 +20,7 @@ MicroPot-C5 是一个面向资源受限 ESP32-C5 的多虚拟设备蜜罐项目�
 | 协议与实现 | Telnet、HTTP、FTP、banner SSH、wolfSSH SSH-2.0 | 支持版本行为档案和多实例 |
 | 线行为 | lwIP 与 `stack419` Linux 4.19 定向行为引擎 | 仅 `linux419` 为当前已定义线行为档案 |
 | 管理与日志 | 签名 UDP/TCP 控制、认证 TCP 统一事件流、串口恢复 CLI、Web 控制台 | 管理流鉴权但非 TLS 加密 |
-| 开发环境 | ESP-IDF **6.1**（锁定组件环境为 6.1.1）、Python 3.10+、Node.js 22+ | Node 仅构建前端时需要 |
+| 开发环境 | ESP-IDF **6.1**（锁定组件环境为 6.1.1）、Python 3.11+、Node.js 22+ | Node 仅构建前端时需要 |
 
 ## 已知限制
 
@@ -79,7 +79,7 @@ honeypot online at 192.168.1.100
 
 ### 3. 启动 PC 管理端
 
-需要 Python 3.10+、FastAPI、Uvicorn，以及用于构建前端一次性的 Node.js 22+。
+需要 Python 3.11+、FastAPI、Uvicorn，以及用于构建前端一次性的 Node.js 22+。
 
 Linux / macOS：
 
@@ -180,7 +180,7 @@ make -C test/host
 
 host 测试需要 GCC、GNU make、POSIX socket 和 OpenSSL，Windows 上建议 WSL2 或 ESP-IDF Docker 镜像。**host、API 或浏览器检查通过都不等于固件射频、指纹或高负载行为通过。**完整的自动化与实机矩阵见 [`docs/TESTING.md`](docs/TESTING.md)。
 
-GitHub Actions 在推送到 `main` 和 Pull Request 时运行 PC Python（3.10 / 3.12）、POSIX host、前端、Chromium、文档链接和 ESP-IDF v6.1 固件编译任务，配置位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。文档链接检查也可本地离线执行：`python3 tools/check_docs.py`。
+GitHub Actions 在推送到 `main` 和 Pull Request 时运行 PC Python（3.11 / 3.12）、POSIX host、前端、Chromium、文档链接和 ESP-IDF v6.1 固件编译任务，配置位于 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。文档链接检查也可本地离线执行：`python3 tools/check_docs.py`。
 
 ## 仓库结构
 

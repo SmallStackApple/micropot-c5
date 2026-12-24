@@ -5,7 +5,7 @@
 ## 1. 准备环境
 
 - **ESP-IDF 6.1**：用 Espressif 安装器安装。打开 “ESP-IDF 6.1 PowerShell”，或在普通 PowerShell 中执行对应的 `export.ps1`。
-- **Python 3.10+**：安装器自带 Python 可用于 PC 工具。
+- **Python 3.11+**：集成 Web 后端固定的 FastAPI 0.165.1 要求 Python `>=3.11`。若 ESP-IDF 安装器自带 Python 低于 3.11，请单独安装 Python 3.11+ 并在运行 `tools/` 服务与测试时使用它。
 - **Git for Windows**：用于主仓库和子模块。
 - **Node.js 22+**：仅构建/开发 `web/` 前端需要，运行后端和前端产物不需要 Node。
 - **串口驱动**：原生 USB-Serial/JTAG 通常被 Windows 识别为 COM；CP210x、CH343 等桥接芯片需安装厂商驱动。

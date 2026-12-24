@@ -6,7 +6,7 @@
 
 ### PC 工具与 Web 后端
 
-后端与测试依赖（FastAPI、Uvicorn、HTTPX）：
+后端与测试依赖（FastAPI、Uvicorn、HTTPX）。Web 测试需要 **Python 3.11+**，因为锁定的 FastAPI 0.165.1 声明 `Requires-Python >=3.11`（不使用 Web 后端、只依赖标准库的独立工具不在这个下限约束内）：
 
 ```sh
 python3 -m pip install -r tools/requirements-web-dev.txt
